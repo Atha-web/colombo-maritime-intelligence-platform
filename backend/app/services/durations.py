@@ -45,15 +45,43 @@ def _observed(db: Session, category: str, start_col, end_col) -> list[float]:
     return [(e - s).total_seconds() / 3600 for s, e in rows if e > s]
 
 
-def expected_wait(db: Session, category: str) -> Duration:
+def observed_schedule_delay(db: Session, category: str, cache: dict | None = None) -> tuple[float, int] | None:
+    """Median hours by which actual berthing ran after the SLPA scheduled time, with the sample size (None if too few)."""
+    if cache is not None and ("delay", category) in cache:
+        return cache[("delay", category)]
+    # Unlike _observed, early berthings (negative gaps) count: they pull the median forward.
+    rows = db.execute(select(PortCall.berth_time_scheduled, PortCall.berth_time_actual).join(Vessel, Vessel.id == PortCall.vessel_id)
+                      .where(Vessel.category == category, PortCall.berth_time_scheduled.is_not(None),
+                             PortCall.berth_time_actual.is_not(None))).all()
+    obs = [(a - s).total_seconds() / 3600 for s, a in rows]
+    out = (median(obs), len(obs)) if len(obs) >= MIN_SAMPLES else None
+    if cache is not None:
+        cache[("delay", category)] = out
+    return out
+
+
+def expected_wait(db: Session, category: str, cache: dict | None = None) -> Duration:
+    """`cache` (optional) memoises per category so one lifecycle cycle scans port_calls once, not once per vessel."""
+    if cache is not None and ("wait", category) in cache:
+        return cache[("wait", category)]
     obs = _observed(db, category, PortCall.arrival_actual, PortCall.berth_time_actual)
     if len(obs) >= MIN_SAMPLES:
-        return Duration(median(obs), SPREAD, f"median of {len(obs)} observed Colombo calls", True)
-    return Duration(PRIORS.get(category, PRIORS["unknown"])[0], SPREAD, "generic prior (not measured at Colombo)", False)
+        d = Duration(median(obs), SPREAD, f"median of {len(obs)} observed Colombo calls", True)
+    else:
+        d = Duration(PRIORS.get(category, PRIORS["unknown"])[0], SPREAD, "generic prior (not measured at Colombo)", False)
+    if cache is not None:
+        cache[("wait", category)] = d
+    return d
 
 
-def expected_stay(db: Session, category: str) -> Duration:
+def expected_stay(db: Session, category: str, cache: dict | None = None) -> Duration:
+    if cache is not None and ("stay", category) in cache:
+        return cache[("stay", category)]
     obs = _observed(db, category, PortCall.berth_time_actual, PortCall.departure_actual)
     if len(obs) >= MIN_SAMPLES:
-        return Duration(median(obs), SPREAD, f"median of {len(obs)} observed Colombo calls", True)
-    return Duration(PRIORS.get(category, PRIORS["unknown"])[1], SPREAD, "generic prior (not measured at Colombo)", False)
+        d = Duration(median(obs), SPREAD, f"median of {len(obs)} observed Colombo calls", True)
+    else:
+        d = Duration(PRIORS.get(category, PRIORS["unknown"])[1], SPREAD, "generic prior (not measured at Colombo)", False)
+    if cache is not None:
+        cache[("stay", category)] = d
+    return d

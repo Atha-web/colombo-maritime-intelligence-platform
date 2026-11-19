@@ -25,6 +25,7 @@ class FeedWriter:
         self._statics: deque[StaticUpdate] = deque(maxlen=MAX_BUFFER)
         self.rejected = 0
         self._pending_error: tuple[str, str | None] | None = None
+        self._pending_status: str | None = None
 
     def submit(self, update: PositionUpdate | StaticUpdate) -> None:
         (self._positions if isinstance(update, PositionUpdate) else self._statics).append(update)
@@ -32,13 +33,17 @@ class FeedWriter:
     def note_error(self, message: str, status: str | None = None) -> None:
         self._pending_error = (message, status)
 
+    def note_status(self, status: str) -> None:
+        self._pending_status = status
+
     def flush(self) -> tuple[int, int]:
         """Write everything buffered so far. Safe to call from a worker thread."""
         statics = [self._statics.popleft() for _ in range(len(self._statics))]
         positions = [self._positions.popleft() for _ in range(len(self._positions))]
         rejected, self.rejected = self.rejected, 0
         error, self._pending_error = self._pending_error, None
-        if not (statics or positions or rejected or error):
+        status, self._pending_status = self._pending_status, None
+        if not (statics or positions or rejected or error or status):
             return 0, 0
         ok = bad = 0
         with session_scope() as db:
@@ -46,7 +51,7 @@ class FeedWriter:
             b, s = self.ingestor.apply_positions(db, positions)
             ok, bad = a + b, r + s + rejected
             record_source(db, self.source, self.kind, ok=ok, rejected=bad,
-                          error=error[0] if error else None, status=error[1] if error else None)
+                          error=error[0] if error else None, status=error[1] if error else status)
         return ok, bad
 
     async def run(self, stop: asyncio.Event, interval: float = 1.0) -> None:

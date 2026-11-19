@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.classify import is_valid_imo, is_valid_mmsi, normalize_name
@@ -22,6 +22,15 @@ def public_vessel_filter() -> list:
     """Only classified commercial vessels are public (FR-006)."""
     conds: list = [Vessel.is_commercial.is_(True)]
     return conds
+
+
+def map_vessel_filter() -> list:
+    """Map/profile visibility: commercial vessels plus ships whose static message hasn't arrived yet.
+
+    Static data (ship type) arrives only every few minutes per ship, so requiring classification hides
+    every new contact. Ships already classified as non-commercial stay hidden.
+    """
+    return [or_(Vessel.is_commercial.is_(True), Vessel.ship_type.is_(None))]
 
 
 def public_call_filter() -> list:
@@ -40,7 +49,7 @@ def identifier_kind(q: str) -> str:
 def resolve_vessel(db: Session, identifier: str) -> Vessel:
     ident = identifier.strip()
     kind = identifier_kind(ident)
-    stmt = select(Vessel).where(*public_vessel_filter())
+    stmt = select(Vessel).where(*map_vessel_filter())  # so a map marker's profile link resolves
     if kind == "imo":
         stmt = stmt.where(Vessel.imo == ident)
     elif kind == "mmsi":

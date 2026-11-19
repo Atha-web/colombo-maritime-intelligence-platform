@@ -136,6 +136,7 @@ async def run(stop: asyncio.Event, writer: FeedWriter) -> None:
                 await ws.send(json.dumps(subscription))
                 log.info("Connected to AISstream, boxes=%s", settings.aisstream_boxes)
                 attempt = 0
+                writer.note_status("connected")
                 async for raw in ws:
                     if stop.is_set():
                         break

@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.config import get_settings
 from app.db import SessionLocal, get_db
-from app.deps import MAP_MAX_AGE, TTLCache, active_call_status, public_call_filter, public_vessel_filter
+from app.deps import (MAP_MAX_AGE, TTLCache, active_call_status, map_vessel_filter, public_call_filter,
+                      public_vessel_filter)
 from app.geo import APPROACH_RADIUS_NM, GEOFENCES, PORT_NAME, PORT_REF, PORT_UNLOCODE
 from app.models import PortCall, Prediction, Vessel
 from app.schemas import CallsResponse, MapResponse, MapVessel, Summary
@@ -42,7 +43,7 @@ def _first(*values: datetime | None) -> datetime:
 def build_map_snapshot() -> dict:
     now = utcnow()
     with SessionLocal() as db:
-        rows = db.scalars(select(Vessel).where(*public_vessel_filter(), Vessel.position_at.is_not(None),
+        rows = db.scalars(select(Vessel).where(*map_vessel_filter(), Vessel.position_at.is_not(None),
                                                Vessel.position_at >= now - MAP_MAX_AGE)
                           .order_by(Vessel.position_at.desc()).limit(2000)).all()
         calls = active_call_status(db, [v.id for v in rows])
