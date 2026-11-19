@@ -199,3 +199,24 @@ export type ModelStatus = {
   samples?: number;
   metrics?: { holdout_samples: number; mae_baseline_h: number; mae_model_h: number; improvement: number; interval_coverage: number };
 };
+
+// ---- Berth monitor and analytics (backend/app/routers/insights.py) ----
+export type Envelope = { as_of: string; data_age_seconds: number | null; sources: string[] };
+export type BerthMonitor = Envelope & {
+  alongside: number;
+  at_anchorage: number;
+  terminals: { name: string; count: number; vessels: PortCall[] }[];
+  anchorage: PortCall[];
+  upcoming: PortCall[];
+  note: string;
+};
+export type DurationStat = { samples: number; median_hours: number | null };
+export type Analytics = Envelope & {
+  period_days: number;
+  status_counts: Record<string, number>;
+  daily: { date: string; arrivals: number; departures: number }[];
+  durations: { category: string; wait: DurationStat; stay: DurationStat }[];
+  schedule_delay: DurationStat;
+  accuracy: Accuracy;
+  limitations: string;
+};

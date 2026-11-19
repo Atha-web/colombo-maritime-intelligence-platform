@@ -8,7 +8,7 @@ export const metadata: Metadata = {
     "Search commercial vessels by name, IMO or MMSI, track their position, and see predicted arrival, berthing and departure times for the Port of Colombo.",
 };
 
-export const viewport: Viewport = { width: "device-width", initialScale: 1, themeColor: "#0b2a4a" };
+export const viewport: Viewport = { width: "device-width", initialScale: 1, themeColor: "#0b3b5c" };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (

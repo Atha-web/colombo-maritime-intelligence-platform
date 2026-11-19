@@ -1,5 +1,6 @@
 "use client";
 
+import { PageHeader } from "@/components/ui";
 import { api } from "@/lib/api";
 import { fmtRelative, fmtTime } from "@/lib/format";
 import { usePolling } from "@/lib/usePolling";
@@ -15,8 +16,8 @@ export default function StatusPage() {
   const model = usePolling((s) => api.model(s), 60000);
 
   return (
-    <div className="stack" style={{ gap: 16 }}>
-      <h1>Data status</h1>
+    <div className="stack" style={{ gap: 18 }}>
+      <PageHeader title="Data status" subtitle="Feed health, the prediction model, and how to read the labels on this site." />
 
       <section className="card" aria-labelledby="h-src">
         <h2 id="h-src">Data sources</h2>

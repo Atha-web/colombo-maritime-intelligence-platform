@@ -182,3 +182,13 @@ def test_unhandled_errors_do_not_leak_internals_in_production(db, monkeypatch):
 
     r = TestClient(app, raise_server_exceptions=False).get("/boom")
     assert r.status_code == 500 and "hunter2" not in r.text
+
+
+def test_berth_monitor_and_analytics_shapes(client):
+    for path in ("/api/v1/port/colombo/berth-monitor", "/api/v1/port/colombo/analytics"):
+        body = client.get(path).json()
+        assert {"as_of", "data_age_seconds", "sources"} <= body.keys()
+    bm = client.get("/api/v1/port/colombo/berth-monitor").json()
+    assert bm["terminals"] == [] and bm["upcoming"] == []
+    an = client.get("/api/v1/port/colombo/analytics?days=3").json()
+    assert len(an["daily"]) == 3 and "accuracy" in an and "limitations" in an
