@@ -3,7 +3,7 @@
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Circle, CircleMarker, MapContainer, Marker, Polygon, Polyline, Popup, TileLayer, Tooltip, useMap } from "react-leaflet";
 import { api } from "@/lib/api";
 import { fmtAge, fmtNum, STATUS_COLORS, TRANSIT_COLOR } from "@/lib/format";
@@ -55,6 +55,18 @@ function FitBounds({ points }: { points: [number, number][] }) {
   return null;
 }
 
+/** Dashboard view: once vessels first arrive, frame them (plus Colombo) so ships outside the default view aren't missed. */
+function FitOnFirstData({ points }: { points: [number, number][] }) {
+  const map = useMap();
+  const done = useRef(false);
+  useEffect(() => {
+    if (done.current || points.length === 0) return;
+    done.current = true;
+    map.fitBounds(L.latLngBounds([...points, COLOMBO]), { padding: [40, 40], maxZoom: 8 });
+  }, [points, map]);
+  return null;
+}
+
 export type VesselMapProps = {
   vessels: MapVessel[];
   selected?: string | null;
@@ -84,10 +96,13 @@ export default function VesselMap({ vessels, selected, onSelect, track, height =
     return [...(track ?? []).map((p) => [p.lat, p.lon] as [number, number]), ...vessels.map((v) => [v.lat, v.lon] as [number, number]), COLOMBO];
   }, [fit, track, vessels]);
 
+  const allPoints = useMemo<[number, number][]>(() => (fit ? [] : vessels.map((v) => [v.lat, v.lon] as [number, number])), [fit, vessels]);
+
   return (
     <div className="map-frame" style={{ height }}>
       <MapContainer center={COLOMBO} zoom={fit ? 7 : 7} minZoom={2} worldCopyJump scrollWheelZoom className="leaflet-map"
                     aria-label="Map of vessels near Colombo">
+        <FitOnFirstData points={allPoints} />
         <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' url={TILE_URL} />
         {zones && (
           <>
