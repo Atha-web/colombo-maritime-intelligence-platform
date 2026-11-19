@@ -73,7 +73,7 @@ def summary(db: Session = Depends(get_db)) -> Summary:
         return db.scalar(base.where(*conds)) or 0
 
     latest = db.scalar(select(func.max(Vessel.position_at)).where(*public_vessel_filter()))
-    tracked = db.scalar(select(func.count(Vessel.id)).where(*public_vessel_filter(), Vessel.position_at >= now - MAP_MAX_AGE)) or 0
+    tracked = db.scalar(select(func.count(Vessel.id)).where(*map_vessel_filter(), Vessel.position_at >= now - MAP_MAX_AGE)) or 0
     return Summary(
         port=PORT_NAME, unlocode=PORT_UNLOCODE, generated_at=now,
         expected_arrivals=count(PortCall.status.in_(("expected", "approaching"))),
