@@ -1,0 +1,52 @@
+# One small deployment: PostgreSQL + API + worker + website (PRD 8.3). Not verified in CI; review before production.
+# Ports bind to loopback; put the nginx reverse proxy in deploy/ in front for TLS and rate limiting.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: maritime
+      POSTGRES_USER: maritime
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - maritime_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U maritime -d maritime"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  api:
+    build: ./backend
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://maritime:${POSTGRES_PASSWORD}@db:5432/maritime
+      EMBEDDED_WORKER: "false"        # ingestion runs in the worker container
+      TRUST_PROXY_HEADERS: "true"     # behind nginx
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on:
+      db: { condition: service_healthy }
+    restart: unless-stopped
+
+  worker:
+    build: ./backend
+    command: ["python", "-m", "app.worker"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://maritime:${POSTGRES_PASSWORD}@db:5432/maritime
+    depends_on:
+      db: { condition: service_healthy }
+      api: { condition: service_started }   # the API creates the tables on first start
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./web
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8000}
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on: [api]
+    restart: unless-stopped
+
+volumes:
+  maritime_db:

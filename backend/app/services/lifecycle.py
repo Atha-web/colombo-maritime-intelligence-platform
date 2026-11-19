@@ -1,0 +1,303 @@
+"""Port-call lifecycle engine for Colombo.
+
+Turns the latest AIS state of each relevant vessel into a port call with stages
+
+    expected -> approaching -> (anchorage) -> berthed -> departing -> departed      (or cancelled)
+
+and keeps three predictions current for each call: arrival ETA, berthing time and departure time.
+
+Everything derived here from AIS and geofences is labelled *inferred* (PRD FR-019/FR-023); times
+from an authorised schedule are flagged *official* and never overwritten by model output.
+"""
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime, timedelta
+
+from sqlalchemy import and_, delete, or_, select
+from sqlalchemy.orm import Session
+
+from app import eta as eta_model
+from app.config import get_settings
+from app.geo import HARBOUR_POLYGON, point_in_polygon, zone_of
+from app.models import PortCall, PortEvent, Position, Prediction, Vessel
+from app.services.durations import Duration, expected_stay, expected_wait
+from app.services.ingest import utcnow
+
+log = logging.getLogger(__name__)
+
+ACTIVE = ("expected", "approaching", "anchorage", "berthed", "departing")
+TERMINAL = ("departed", "cancelled")
+ANCHOR_SOG_KN = 1.5      # anchored vessels swing/drift
+BERTH_SOG_KN = 0.8
+REOPEN_GUARD = timedelta(hours=72)
+LOST_CONTACT = timedelta(hours=72)
+DEPARTING_LOST = timedelta(hours=6)
+SNAPSHOT_DELTA = timedelta(minutes=15)
+
+
+# ---------------------------------------------------------------- helpers
+def _stationary(v: Vessel, threshold: float) -> bool:
+    if v.sog is not None:
+        return v.sog <= threshold
+    return v.nav_status in (1, 5)
+
+
+def _add_event(call: PortCall, etype: str, at: datetime, now: datetime, source: str = "AIS inference",
+               inferred: bool = True, confidence: str = "medium", detail: str | None = None) -> None:
+    if any(e.event_type == etype for e in call.events):
+        return
+    call.events.append(PortEvent(event_type=etype, event_at=at, ingested_at=now, source=source,
+                                 inferred=inferred, confidence=confidence, detail=detail))
+
+
+def _open_call(db: Session, vessel_id: int) -> PortCall | None:
+    return db.scalar(select(PortCall).where(PortCall.vessel_id == vessel_id, PortCall.status.in_(ACTIVE))
+                     .order_by(PortCall.opened_at.desc()))
+
+
+def _last_closed(db: Session, vessel_id: int) -> PortCall | None:
+    return db.scalar(select(PortCall).where(PortCall.vessel_id == vessel_id, PortCall.status.in_(TERMINAL))
+                     .order_by(PortCall.closed_at.desc()))
+
+
+def _movement_start(db: Session, v: Vessel) -> datetime:
+    """Approximate when a berthed vessel started moving: its last stationary report inside the harbour."""
+    rows = db.execute(select(Position.observed_at, Position.sog, Position.lat, Position.lon)
+                      .where(Position.vessel_id == v.id, Position.observed_at <= v.position_at)
+                      .order_by(Position.observed_at.desc()).limit(200)).all()
+    for at, sog, lat, lon in rows:
+        if sog is not None and sog <= BERTH_SOG_KN and point_in_polygon(lat, lon, HARBOUR_POLYGON):
+            return at
+    return v.position_at
+
+
+def _close(call: PortCall, status: str, now: datetime) -> None:
+    call.status, call.closed_at, call.stationary_since = status, now, None
+    call.eta_predicted = call.eta_lower = call.eta_upper = None
+    if status == "cancelled":
+        for f in ("berth_time", "departure"):
+            for suffix in ("predicted", "lower", "upper"):
+                setattr(call, f"{f}_{suffix}", None)
+
+
+# ---------------------------------------------------------------- state machine
+def _advance(db: Session, v: Vessel, call: PortCall, now: datetime, dwell: timedelta) -> None:
+    obs, zone = v.position_at, zone_of(v.lat, v.lon)
+    if not call.official and v.reported_eta:
+        call.eta_reported = v.reported_eta
+    status = call.status
+
+    # Contact loss.
+    age = now - obs
+    if status in ("expected", "approaching") and age > LOST_CONTACT:
+        _close(call, "cancelled", now)
+        _add_event(call, "lost_contact", now, now, detail="No position received for 72 hours")
+        return
+    if status == "departing" and age > DEPARTING_LOST:
+        _close(call, "departed", now)
+        call.port_exit_actual = call.departure_actual or obs
+        _add_event(call, "port_exit", call.port_exit_actual, now, confidence="low",
+                   detail="Contact lost after departure; exit time not observed")
+        return
+
+    if status in ("expected", "approaching"):
+        if not v.colombo_bound and not call.official and zone == "outside":
+            _close(call, "cancelled", now)
+            _add_event(call, "cancelled", now, now, detail="AIS destination no longer indicates Colombo")
+            return
+        if status == "expected" and zone != "outside":
+            call.status = status = "approaching"
+            _add_event(call, "port_approach", obs, now, detail="Entered 25 nm approach zone (approximate)")
+        if zone in ("anchorage", "harbour") and call.arrival_actual is None:
+            call.arrival_actual = obs
+            _add_event(call, "port_arrival", obs, now, detail="Entered the (approximate) Colombo anchorage/harbour area")
+
+    if status in ("expected", "approaching", "anchorage"):
+        wants = (zone == "harbour" and _stationary(v, BERTH_SOG_KN)) or \
+                (zone == "anchorage" and status != "anchorage" and _stationary(v, ANCHOR_SOG_KN))
+        if wants:
+            call.stationary_since = call.stationary_since or obs
+        else:
+            call.stationary_since = None
+        since = call.stationary_since
+        if since is not None:
+            corroborated = (zone == "harbour" and v.nav_status == 5) or (zone == "anchorage" and v.nav_status == 1)
+            if corroborated or obs - since >= dwell:
+                at = since
+                call.arrival_actual = call.arrival_actual or at
+                call.stationary_since = None
+                if zone == "harbour":
+                    call.status = status = "berthed"
+                    call.berth_time_actual = at
+                    _add_event(call, "berthed", at, now, confidence="high" if v.nav_status == 5 else "medium",
+                               detail="Stationary inside the (approximate) harbour area; not an official all-fast time")
+                else:
+                    call.status = status = "anchorage"
+                    call.anchorage_entry_actual = at
+                    _add_event(call, "anchorage_arrival", at, now, confidence="high" if v.nav_status == 1 else "medium",
+                               detail="Stationary inside the (approximate) anchorage area")
+
+    if status == "anchorage" and zone == "outside":
+        _close(call, "cancelled", now)
+        _add_event(call, "cancelled", now, now, detail="Left the port area without berthing")
+        return
+
+    if status == "berthed" and zone != "harbour":
+        call.status = status = "departing"
+        call.departure_actual = _movement_start(db, v)
+        _add_event(call, "last_line", call.departure_actual, now, confidence="medium",
+                   detail="Left the harbour area; time is the last stationary report (proxy for last line)")
+
+    if status == "departing" and zone == "outside":
+        _close(call, "departed", now)
+        call.port_exit_actual = obs
+        _add_event(call, "port_exit", obs, now, detail="Left the 25 nm approach zone")
+
+
+# ---------------------------------------------------------------- predictions
+def _snapshot(db: Session, call: PortCall, kind: str, when: datetime | None, lo: datetime | None,
+              hi: datetime | None, method: str, inputs: dict, now: datetime) -> None:
+    if when is None:
+        return
+    last = db.scalar(select(Prediction).where(Prediction.port_call_id == call.id, Prediction.kind == kind)
+                     .order_by(Prediction.generated_at.desc()).limit(1))
+    if last and abs(last.predicted_for - when) < SNAPSHOT_DELTA and (now - last.generated_at) < timedelta(hours=2):
+        return
+    db.add(Prediction(port_call_id=call.id, kind=kind, generated_at=now, predicted_for=when, lower=lo,
+                      upper=hi, method=method, inputs=json.dumps(inputs, default=str)))
+
+
+def _band(base: datetime, d: Duration) -> tuple[datetime, datetime, datetime]:
+    h = d.hours
+    return base + timedelta(hours=h), base + timedelta(hours=h * (1 - d.spread)), base + timedelta(hours=h * (1 + d.spread))
+
+
+def _predict(db: Session, v: Vessel, call: PortCall, now: datetime) -> None:
+    settings = get_settings()
+    # An observed (inferred) time replaces the prediction for that stage.
+    if call.berth_time_actual:
+        call.berth_time_predicted = call.berth_time_lower = call.berth_time_upper = None
+    if call.departure_actual:
+        call.departure_predicted = call.departure_lower = call.departure_upper = None
+    if call.status in TERMINAL or call.status == "departing":
+        return
+    sim = call.is_simulated
+    wait = expected_wait(db, v.category, sim)
+    stay = expected_stay(db, v.category, sim)
+    methods: list[str] = []
+
+    eta_est = eta_model.EtaResult(available=False)
+    if call.status in ("expected", "approaching") and call.arrival_actual is None:
+        sogs = [s for (s,) in db.execute(select(Position.sog).where(
+            Position.vessel_id == v.id, Position.observed_at >= now - timedelta(hours=3))
+            .order_by(Position.observed_at.desc()).limit(40)).all()]
+        eta_est = eta_model.predict_eta(v.lat, v.lon, v.sog, v.position_at, sogs, now, settings.stale_after_minutes)
+        if eta_est.available:
+            call.eta_predicted, call.eta_lower, call.eta_upper = eta_est.eta, eta_est.lower, eta_est.upper
+            methods.append(f"ETA: {eta_est.method}")
+            _snapshot(db, call, "eta", eta_est.eta, eta_est.lower, eta_est.upper, eta_est.method,
+                      {"distance_nm": eta_est.distance_nm, "speed_kn": eta_est.speed_kn_used}, now)
+        else:
+            call.eta_predicted = call.eta_lower = call.eta_upper = None
+    elif call.arrival_actual is not None:
+        call.eta_predicted = call.eta_lower = call.eta_upper = None
+
+    # --- berthing time
+    if call.status in ("expected", "approaching", "anchorage"):
+        if call.anchorage_entry_actual or call.arrival_actual:
+            base = call.arrival_actual or call.anchorage_entry_actual
+            est, lo, hi = _band(base, wait)
+            floor = now + timedelta(hours=0.75)
+            est, lo, hi = max(est, floor), max(lo, now + timedelta(minutes=20)), max(hi, floor + timedelta(hours=1))
+        elif eta_est.available:
+            e0, l0, u0 = eta_est.eta, eta_est.lower, eta_est.upper
+            est = e0 + timedelta(hours=wait.hours)
+            lo = l0 + timedelta(hours=wait.hours * (1 - wait.spread))
+            hi = u0 + timedelta(hours=wait.hours * (1 + wait.spread))
+        else:
+            est = lo = hi = None
+        if est is not None:
+            call.berth_time_predicted, call.berth_time_lower, call.berth_time_upper = est, lo, hi
+            methods.append(f"Berthing: arrival + wait ({wait.basis})")
+            _snapshot(db, call, "berth", est, lo, hi, "arrival-plus-wait-v1", {"wait_h": round(wait.hours, 1), "basis": wait.basis}, now)
+        else:
+            call.berth_time_predicted = call.berth_time_lower = call.berth_time_upper = None
+
+    # --- departure time
+    base_time = call.berth_time_actual or call.berth_time_predicted
+    if base_time is not None and call.departure_actual is None:
+        est, lo, hi = _band(base_time, stay)
+        if call.berth_time_actual is None and call.berth_time_upper is not None:
+            hi = call.berth_time_upper + timedelta(hours=stay.hours * (1 + stay.spread))
+            lo = (call.berth_time_lower or base_time) + timedelta(hours=stay.hours * (1 - stay.spread))
+        floor = now + timedelta(minutes=30)
+        est, lo, hi = max(est, floor), max(lo, now + timedelta(minutes=15)), max(hi, floor + timedelta(hours=1))
+        call.departure_predicted, call.departure_lower, call.departure_upper = est, lo, hi
+        methods.append(f"Departure: berthing + stay ({stay.basis})")
+        _snapshot(db, call, "departure", est, lo, hi, "berth-plus-stay-v1", {"stay_h": round(stay.hours, 1), "basis": stay.basis}, now)
+
+    if methods:
+        call.prediction_method = "; ".join(methods)
+        # Confidence describes the *next* event: the ETA model's own rating before arrival, otherwise
+        # whether the wait/stay durations are measured at Colombo (medium) or generic priors (low).
+        if eta_est.available:
+            call.confidence = eta_est.confidence
+        else:
+            call.confidence = "medium" if (wait.observed and stay.observed) else "low"
+
+
+# ---------------------------------------------------------------- entry points
+def _candidates(db: Session) -> list[Vessel]:
+    near = and_(Vessel.lat.between(6.45, 7.45), Vessel.lon.between(79.4, 80.3))
+    open_ids = select(PortCall.vessel_id).where(PortCall.status.in_(ACTIVE))
+    return list(db.scalars(select(Vessel).where(
+        Vessel.is_commercial.is_(True), Vessel.position_at.is_not(None),
+        or_(Vessel.colombo_bound.is_(True), near, Vessel.id.in_(open_ids)))).all())
+
+
+def run_cycle(db: Session, now: datetime | None = None) -> dict[str, int]:
+    """Advance every relevant vessel once. The caller commits."""
+    now = now or utcnow()
+    settings = get_settings()
+    dwell = timedelta(minutes=settings.stationary_dwell_minutes)
+    opened = processed = 0
+    for v in _candidates(db):
+        call = _open_call(db, v.id)
+        zone = zone_of(v.lat, v.lon)
+        is_new = call is None
+        if call is None:
+            closed = _last_closed(db, v.id)
+            recently_done = closed is not None and closed.closed_at and now - closed.closed_at < REOPEN_GUARD
+            parked = zone in ("anchorage", "harbour") and _stationary(v, ANCHOR_SOG_KN)
+            # Stale "COLOMBO" destination text on a vessel that just left must not reopen a call.
+            if not (parked or (v.colombo_bound and not recently_done)):
+                continue
+            call = PortCall(vessel_id=v.id, status="expected", opened_at=now, updated_at=now,
+                            source="AIS destination" if v.colombo_bound else "AIS inference",
+                            source_reference=v.colombo_bound_basis, eta_reported=v.reported_eta,
+                            is_simulated=v.is_simulated)
+            db.add(call)
+            db.flush()
+            opened += 1
+        _advance(db, v, call, now, dwell)
+        if is_new and zone != "outside":
+            # We only started watching after the vessel was already here, so event times are lower bounds.
+            for e in call.events:
+                if e.ingested_at == now:
+                    e.confidence = "low"
+                    e.detail = f"{e.detail or ''} [first observed in this area; the true time was earlier]".strip()
+        _predict(db, v, call, now)
+        call.updated_at = now
+        processed += 1
+    db.flush()
+    return {"processed": processed, "opened": opened}
+
+
+def prune(db: Session, now: datetime | None = None) -> int:
+    """Retention: drop old position history (PRD NFR-015/legal retention)."""
+    now = now or utcnow()
+    cutoff = now - timedelta(days=get_settings().position_retention_days)
+    res = db.execute(delete(Position).where(Position.observed_at < cutoff))
+    return res.rowcount or 0

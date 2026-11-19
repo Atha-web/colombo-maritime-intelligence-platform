@@ -22,3 +22,12 @@ Thumbs.db
 
 # Claude Code local settings
 .claude/settings.local.json
+
+# Project build/runtime artefacts
+.venv/
+data/
+.next/
+.pytest_cache/
+.ruff_cache/
+*.tsbuildinfo
+next-env.d.ts

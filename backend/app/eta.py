@@ -1,0 +1,89 @@
+"""Transparent ETA model: route-aware distance divided by a smoothed speed, with an uncertainty band.
+
+This is a physical screening model, not machine learning and not an official ETA. It never sees
+weather, port congestion, pilotage or the master's intentions; the API labels it PLATFORM ESTIMATE.
+A learned model is only appropriate once verified arrival events have been collected (PRD FR-027).
+"""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta
+from statistics import mean, median, pstdev
+
+from app.geo import route_distance_nm
+
+METHOD = "route-aware-distance-speed-v1"
+MIN_USABLE_SPEED_KN = 3.0
+MAX_POSITION_AGE_H = 12.0
+APPROACH_SLOW_NM = 12.0   # last miles are steamed slower (pilotage / traffic)
+APPROACH_SPEED_KN = 10.0
+
+
+@dataclass
+class EtaResult:
+    available: bool
+    reason: str | None = None
+    method: str = METHOD
+    generated_at: datetime | None = None
+    position_at: datetime | None = None
+    stale: bool = False
+    distance_nm: float | None = None
+    speed_kn_used: float | None = None
+    speed_samples: int = 0
+    eta: datetime | None = None
+    lower: datetime | None = None
+    upper: datetime | None = None
+    confidence: str | None = None
+
+    def to_dict(self) -> dict:
+        d = asdict(self)
+        for k in ("generated_at", "position_at", "eta", "lower", "upper"):
+            d[k] = d[k].isoformat() if d[k] else None
+        d["label"] = "PLATFORM ESTIMATE"
+        d["disclaimer"] = (
+            "Indicative estimate from distance and speed only. It ignores weather, traffic, anchorage "
+            "queues, pilotage and port instructions, and is not an official ETA or a navigation aid."
+        )
+        return d
+
+
+def predict_eta(lat: float, lon: float, sog: float | None, position_at: datetime, recent_sogs: list[float],
+                now: datetime, stale_after_minutes: int = 60) -> EtaResult:
+    age_h = (now - position_at).total_seconds() / 3600
+    base = EtaResult(available=False, generated_at=now, position_at=position_at,
+                     stale=age_h * 60 > stale_after_minutes)
+    if age_h > MAX_POSITION_AGE_H:
+        base.reason = "The latest position is too old to estimate an arrival time."
+        return base
+
+    usable = [s for s in recent_sogs if s is not None and s >= MIN_USABLE_SPEED_KN]
+    current = sog if sog is not None and sog >= MIN_USABLE_SPEED_KN else None
+    if current is None and not usable:
+        base.reason = "The vessel is not under way at a usable speed."
+        return base
+    speed = mean([current, median(usable)]) if current is not None and usable else (current or median(usable))
+    base.speed_kn_used = round(speed, 1)
+    base.speed_samples = len(usable)
+
+    dist = route_distance_nm(lat, lon)
+    base.distance_nm = round(dist, 1)
+    hours = dist / speed
+    if dist > APPROACH_SLOW_NM and speed > APPROACH_SPEED_KN:
+        hours += APPROACH_SLOW_NM * (1 / APPROACH_SPEED_KN - 1 / speed)
+
+    cv = pstdev(usable) / mean(usable) if len(usable) >= 4 and mean(usable) > 0 else 0.10
+    band = max(0.05, min(0.35, 0.05 + 1.5 * cv + dist / 20000))
+    est = position_at + timedelta(hours=hours)
+    lo = position_at + timedelta(hours=hours * (1 - band))
+    hi = position_at + timedelta(hours=hours * (1 + band) + 0.5)
+    # An ETA in the past while the vessel is still not in port means the data is behind; show "now".
+    est, lo, hi = (max(x, now) for x in (est, lo, hi))
+
+    if len(usable) >= 8 and cv < 0.04 and dist <= 300:
+        confidence = "high"
+    elif dist > 1500 or len(usable) < 3:
+        confidence = "low"
+    else:
+        confidence = "medium"
+    base.available, base.eta, base.lower, base.upper, base.confidence = True, est, lo, hi, confidence
+    return base

@@ -1,0 +1,114 @@
+# Colombo Maritime Intelligence
+
+A public website that tracks commercial vessels heading to, waiting at, berthed in, and leaving the **Port of Colombo**,
+with predicted arrival, berthing and departure times. Anyone can use it; no login is needed. Search a ship by **name, IMO or
+MMSI**, see where it is, and follow its Colombo port call.
+
+Built from the PRD and starter project in `Reference Files/` (left untouched).
+
+> **Read this first: what is real and what is not**
+>
+> * Out of the box the site runs on a **simulator**: ~24 *synthetic* ships (named `SIM …`) that follow sea lanes into Colombo,
+>   anchor, berth and leave. Everything is labelled **DEMO DATA**. It exists so the whole system can be seen working without credentials.
+> * **Real, live ships need a data feed.** Set `FEED_MODE=aisstream` and a free [aisstream.io](https://aisstream.io) key
+>   (`AISSTREAM_API_KEY`). That feed covers only the configured area (default: Arabian Sea and Bay of Bengal approaches), so
+>   a ship can be found only after the feed has seen it. Worldwide search needs a licensed vessel catalogue.
+> * **Official berth and terminal data does not exist in this repo.** Anchorage, berthing and departure are *inferred from AIS*
+>   using approximate geofences. Berthing/departure predictions use generic average durations until enough Colombo history is
+>   recorded. Both are labelled as such. An authorised SLPA/terminal CSV can be imported (see below).
+> * Informational only. Not for navigation or dispatch.
+
+## Run it
+
+Requirements: Python 3.12+ and Node 22+ (Docker is optional).
+
+```bash
+# 1. API + simulator (SQLite, no setup)
+cd backend
+python -m venv .venv && source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -r requirements-dev.txt
+uvicorn app.main:app --port 8000                          # API docs: http://localhost:8000/docs
+
+# 2. Website
+cd ../web
+npm install
+npm run dev                                               # http://localhost:3000
+```
+
+Live AIS: copy `.env.example` to `backend/.env`, set `FEED_MODE=aisstream` and `AISSTREAM_API_KEY`, restart the API.
+
+Docker (PostgreSQL + API + worker + web): copy `.env.example` to `.env`, set `POSTGRES_PASSWORD`, then `docker compose up --build`.
+Put `deploy/nginx.conf` (TLS, WebSocket proxying, per-IP limits) in front for a public deployment.
+The Docker files were written to follow the same configuration as the tested local setup but were **not run** in this build.
+
+Tests: `cd backend && pytest` (84 tests) and `cd web && npm test && npm run typecheck`.
+
+## What it does
+
+| Need | Where |
+|---|---|
+| Search by name / IMO / MMSI (all words of a name must match; IMO and MMSI validated) | `GET /api/v1/search`, search box |
+| Vessel position, speed, course, nav status, freshness, track | `/vessel/<IMO or MMSI>` |
+| Live map with status colours, approximate port zones, WebSocket push + polling fallback | dashboard |
+| Colombo dashboard: inbound, anchorage, berth, departures | dashboard, `/schedule` |
+| Predicted **arrival**, **berthing** and **departure** with uncertainty ranges | vessel page, tables |
+| Port-call timeline and event log with provenance | vessel page |
+| Prediction accuracy back-test and data-source health | `/status` |
+| Authorised schedule import with rejected-row report | `python -m app.services.schedule file.csv` |
+
+Every value carries a label: `AIS REPORTED`, `INFERRED FROM AIS`, `PLATFORM ESTIMATE`, `OFFICIAL PORT DATA` or `DEMO DATA`.
+
+## How the predictions work
+
+Each Colombo call moves through `expected → approaching → anchorage → berthed → departing → departed` (or `cancelled`).
+Stages are inferred from the latest AIS position, approximate Colombo geofences and a stationary-time rule
+(`backend/app/services/lifecycle.py`). Times from the AIS `Timestamp` field are not used as clock times (see below).
+
+* **Arrival ETA** (`app/eta.py`): route-aware distance (sails around the south of Sri Lanka for eastern traffic) ÷ a blend of current and
+  recent median speed, plus a slower final approach. Gives a range that widens with distance and speed variability, and a
+  confidence rating. Computed from the position's observation time, never from "now", and refused for very old positions.
+* **Berthing time**: arrival + expected waiting time. **Departure time**: berthing + expected stay.
+* The wait/stay durations start as **generic priors by vessel type, not measured at Colombo**. After 5 completed calls per type they are
+  replaced automatically by the observed median (`app/services/durations.py`). The UI says which is in use.
+* Every material prediction is stored (`predictions` table) and later compared with the inferred actual time (`/status`).
+* Not used yet: weather, congestion, berth assignment, machine learning. A learned model is only sensible once verified
+  historical events exist; the data model already records what it would need.
+
+## Architecture
+
+```
+AISstream / Simulator ─► provider adapter ─► validate, de-duplicate, throttle ─► DB (SQLite dev / PostgreSQL prod)
+authorised schedule CSV ───────────────────────────────────────────────────────►        │
+                                             lifecycle engine (stages + predictions) ◄──┤
+                                             FastAPI REST + WebSocket ◄─────────────────┘ ─► Next.js site
+```
+
+Modular monolith, as the PRD recommends: no Kafka, Kubernetes or Redis. `backend/app/providers/` holds replaceable adapters;
+adding a paid catalogue or port-call API means writing one more adapter that emits `PositionUpdate`/`StaticUpdate`.
+
+## Changes from the starter project
+
+* Replaced PostGIS-only SQL with portable SQLAlchemy models (tests and local runs need no database server). Geofences are simple polygons.
+* **Bug fixes:** AIS types 35–37 (military, sailing, pleasure craft) were treated as commercial; the AIS `Timestamp` field
+  (seconds 0–59) was parsed as a Unix epoch, giving 1970 dates; the ETA was added to "now" instead of the position time.
+* Added the full port-call lifecycle, berth/departure predictions, prediction snapshots and back-test, per-IP rate limiting,
+  security headers, batched writes, retention pruning, input validation, accessibility work, CI, and tests.
+* The paid MarineTraffic/VesselFinder adapters in the starter were **not carried over**: they could not be tested without
+  paid accounts. Add them behind the adapter interface when you hold contracts.
+
+## Before a public launch (checklist)
+
+* Confirm licence terms for display, caching and redistribution of every feed you enable. A working API key is not a licence.
+* Replace the community OpenStreetMap tile server (`NEXT_PUBLIC_TILE_URL`) if you expect real traffic.
+* Replace the approximate geofences in `backend/app/geo.py` with surveyed or SLPA-supplied geometry.
+* Use PostgreSQL, a strong password, HTTPS, restricted `CORS_ORIGINS`, and the nginx rate limits. Back up the database.
+* Obtain authorised SLPA/terminal data to turn inferred berth/departure times into official ones.
+* Add a database migration tool (Alembic) before changing the schema in production; tables are currently created on startup.
+* Consider a CDN in front of `/api/` (responses carry a 5-second shared cache header).
+
+## Known limitations
+
+* Terrestrial AIS has gaps far from shore, so a distant ship can go minutes or hours without an update. Stale positions are labelled.
+* AIS destination text is free text typed by the crew, so "Colombo-bound" is a reported claim, not a booking.
+* Ships that skip anchorage, share a berth, or anchor outside the approximate zone can be mislabelled; hence "inferred".
+* The in-process rate limiter protects one instance only; use the proxy limits when running several.
