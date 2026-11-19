@@ -12,6 +12,7 @@ export default function StatusPage() {
   const sources = usePolling((s) => api.sources(s), 15000);
   const meta = usePolling((s) => api.meta(s), 60000);
   const acc = usePolling((s) => api.accuracy(s), 60000);
+  const model = usePolling((s) => api.model(s), 60000);
 
   return (
     <div className="stack" style={{ gap: 16 }}>
@@ -44,6 +45,24 @@ export default function StatusPage() {
           </table>
           {sources.data && sources.data.sources.length === 0 && <p className="empty">No data sources have reported yet.</p>}
         </div>
+      </section>
+
+      <section className="card" aria-labelledby="h-model">
+        <h2 id="h-model">Arrival prediction model</h2>
+        {!model.data ? <p className="empty">Loading…</p> : model.data.deployed ? (
+          <dl className="facts">
+            <dt>Model</dt><dd>{model.data.method}</dd>
+            <dt>Trained</dt><dd>{fmtTime(model.data.trained_at)} on {model.data.calls} completed calls ({model.data.samples?.toLocaleString()} samples)</dd>
+            <dt>Held-out error</dt>
+            <dd className="mono">{model.data.metrics?.mae_model_h} h vs {model.data.metrics?.mae_baseline_h} h for the distance/speed baseline ({Math.round((model.data.metrics?.improvement ?? 0) * 100)}% better)</dd>
+            <dt>Interval coverage</dt><dd className="mono">{Math.round((model.data.metrics?.interval_coverage ?? 0) * 100)}% (target about 80%)</dd>
+          </dl>
+        ) : (
+          <>
+            <p><strong>Distance/speed baseline in use.</strong> {model.data.completed_calls} of {model.data.required_calls} completed calls recorded.</p>
+            <p className="muted small">{model.data.reason}</p>
+          </>
+        )}
       </section>
 
       <section className="card" aria-labelledby="h-acc">
@@ -79,7 +98,6 @@ export default function StatusPage() {
           <li><strong>INFERRED FROM AIS</strong> — events such as anchorage or berthing, derived here from positions and approximate geofences. Not official.</li>
           <li><strong>PLATFORM ESTIMATE</strong> — predicted times. Arrival uses distance and speed; berthing and departure add average waiting and stay durations until enough Colombo history exists.</li>
           <li><strong>OFFICIAL PORT DATA</strong> — only shown when an authorised port or terminal schedule has been imported.</li>
-          <li><strong>DEMO DATA</strong> — synthetic vessels used for demonstration. They are never real.</li>
         </ul>
         <p className="muted small">Informational only. Not for navigation, dispatch or any safety-critical decision.</p>
       </section>

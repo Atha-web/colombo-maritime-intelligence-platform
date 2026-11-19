@@ -22,6 +22,7 @@ from app import eta as eta_model
 from app.config import get_settings
 from app.geo import HARBOUR_POLYGON, point_in_polygon, zone_of
 from app.models import PortCall, PortEvent, Position, Prediction, Vessel
+from app.services.eta_service import eta_for_vessel
 from app.services.durations import Duration, expected_stay, expected_wait
 from app.services.ingest import utcnow
 
@@ -175,7 +176,6 @@ def _band(base: datetime, d: Duration) -> tuple[datetime, datetime, datetime]:
 
 
 def _predict(db: Session, v: Vessel, call: PortCall, now: datetime) -> None:
-    settings = get_settings()
     # An observed (inferred) time replaces the prediction for that stage.
     if call.berth_time_actual:
         call.berth_time_predicted = call.berth_time_lower = call.berth_time_upper = None
@@ -183,17 +183,13 @@ def _predict(db: Session, v: Vessel, call: PortCall, now: datetime) -> None:
         call.departure_predicted = call.departure_lower = call.departure_upper = None
     if call.status in TERMINAL or call.status == "departing":
         return
-    sim = call.is_simulated
-    wait = expected_wait(db, v.category, sim)
-    stay = expected_stay(db, v.category, sim)
+    wait = expected_wait(db, v.category)
+    stay = expected_stay(db, v.category)
     methods: list[str] = []
 
     eta_est = eta_model.EtaResult(available=False)
     if call.status in ("expected", "approaching") and call.arrival_actual is None:
-        sogs = [s for (s,) in db.execute(select(Position.sog).where(
-            Position.vessel_id == v.id, Position.observed_at >= now - timedelta(hours=3))
-            .order_by(Position.observed_at.desc()).limit(40)).all()]
-        eta_est = eta_model.predict_eta(v.lat, v.lon, v.sog, v.position_at, sogs, now, settings.stale_after_minutes)
+        eta_est = eta_for_vessel(db, v, now)
         if eta_est.available:
             call.eta_predicted, call.eta_lower, call.eta_upper = eta_est.eta, eta_est.lower, eta_est.upper
             methods.append(f"ETA: {eta_est.method}")
@@ -276,8 +272,7 @@ def run_cycle(db: Session, now: datetime | None = None) -> dict[str, int]:
                 continue
             call = PortCall(vessel_id=v.id, status="expected", opened_at=now, updated_at=now,
                             source="AIS destination" if v.colombo_bound else "AIS inference",
-                            source_reference=v.colombo_bound_basis, eta_reported=v.reported_eta,
-                            is_simulated=v.is_simulated)
+                            source_reference=v.colombo_bound_basis, eta_reported=v.reported_eta)
             db.add(call)
             db.flush()
             opened += 1

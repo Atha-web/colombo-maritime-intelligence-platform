@@ -118,7 +118,7 @@ export default function VesselMap({ vessels, selected, onSelect, track, height =
             <Marker key={v.mmsi} position={[v.lat, v.lon]} icon={shipIcon(color, v.heading ?? v.cog ?? 0, stationary, v.stale, v.mmsi === selected)}
                     eventHandlers={{ click: () => onSelect?.(v.mmsi) }} keyboard title={v.name} alt={v.name} zIndexOffset={v.mmsi === selected ? 1000 : 0}>
               <Popup>
-                <strong>{v.name}</strong>{v.is_simulated && <> <span className="chip demo">DEMO DATA</span></>}<br />
+                <strong>{v.name}</strong><br />
                 {v.imo ? `IMO ${v.imo}` : `MMSI ${v.mmsi}`}<br />
                 {fmtNum(v.sog, 1, " kn")} · course {fmtNum(v.cog, 0, "°")}<br />
                 Destination: {v.destination || "not reported"}<br />

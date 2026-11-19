@@ -11,7 +11,6 @@ LABEL_AIS = "AIS REPORTED"
 LABEL_OFFICIAL = "OFFICIAL PORT DATA"
 LABEL_INFERRED = "INFERRED FROM AIS"
 LABEL_ESTIMATE = "PLATFORM ESTIMATE"
-LABEL_DEMO = "DEMO DATA"
 
 
 class PositionOut(BaseModel):
@@ -38,7 +37,6 @@ class VesselBrief(BaseModel):
     category_label: str
     destination: str | None
     colombo_bound: bool
-    is_simulated: bool
 
 
 class Estimate(BaseModel):
@@ -94,7 +92,6 @@ class PortCallOut(BaseModel):
     confidence: str | None
     prediction_method: str | None
     updated_at: datetime
-    is_simulated: bool
     timeline: list[TimelineStage] | None = None
     events: list[EventOut] | None = None
 
@@ -141,7 +138,6 @@ class MapVessel(BaseModel):
     stale: bool
     colombo_bound: bool
     call_status: str | None
-    is_simulated: bool
 
 
 class MapResponse(BaseModel):
@@ -162,7 +158,6 @@ class Summary(BaseModel):
     tracked_vessels: int
     latest_position_at: datetime | None
     feed_mode: str
-    simulated: bool
     window_note: str
 
 

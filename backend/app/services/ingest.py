@@ -1,4 +1,4 @@
-"""Normalised ingestion contract shared by every provider (AISstream, simulator, schedule import).
+"""Normalised ingestion contract shared by every provider (AISstream, schedule import).
 
 Providers translate their payloads into PositionUpdate / StaticUpdate. This module validates them
 (PRD NFR-009), de-duplicates, throttles history writes and stores everything with provenance.
@@ -36,7 +36,6 @@ class PositionUpdate:
     heading: int | None = None
     nav_status: int | None = None
     name: str | None = None
-    simulated: bool = False
 
 
 @dataclass
@@ -52,7 +51,6 @@ class StaticUpdate:
     draught_m: float | None = None
     destination: str | None = None
     eta: datetime | None = None
-    simulated: bool = False
 
 
 def _valid_position(u: PositionUpdate, now: datetime) -> bool:
@@ -80,11 +78,11 @@ class Ingestor:
         self._last_history: dict[int, datetime] = {}
 
     # ------------------------------------------------------------------ vessels
-    def _get_or_create(self, db: Session, mmsi: str, simulated: bool, now: datetime) -> Vessel:
+    def _get_or_create(self, db: Session, mmsi: str, now: datetime) -> Vessel:
         vessel = db.scalar(select(Vessel).where(Vessel.mmsi == mmsi))
         if vessel is None:
             vessel = Vessel(mmsi=mmsi, name="UNKNOWN", name_norm="UNKNOWN", category="unknown",
-                            is_commercial=False, is_simulated=simulated, created_at=now, updated_at=now)
+                            is_commercial=False, created_at=now, updated_at=now)
             db.add(vessel)
             db.flush()
         return vessel
@@ -105,7 +103,7 @@ class Ingestor:
                 latest[u.mmsi] = u
 
         for mmsi, newest in latest.items():
-            vessel = self._get_or_create(db, mmsi, newest.simulated, now)
+            vessel = self._get_or_create(db, mmsi, now)
             if vessel.position_at is not None and newest.observed_at <= vessel.position_at:
                 rejected += 1  # duplicate or out-of-order
                 continue
@@ -137,7 +135,7 @@ class Ingestor:
             if not is_valid_mmsi(u.mmsi):
                 rejected += 1
                 continue
-            vessel = self._get_or_create(db, u.mmsi, u.simulated, now)
+            vessel = self._get_or_create(db, u.mmsi, now)
             name = normalize_name(u.name)
             if name and name != "UNKNOWN":
                 vessel.name, vessel.name_norm = name, name

@@ -46,7 +46,7 @@ def create_app() -> FastAPI:
         title="Colombo Maritime Intelligence API", version=__version__, lifespan=lifespan,
         description="Public, read-only API for vessel search, tracking and Colombo port-call prediction. "
                     "Every operational value carries a provenance label (AIS REPORTED, OFFICIAL PORT DATA, "
-                    "INFERRED FROM AIS, PLATFORM ESTIMATE, DEMO DATA). Not for navigation.",
+                    "INFERRED FROM AIS, PLATFORM ESTIMATE). Not for navigation.",
         docs_url="/docs", redoc_url=None, openapi_url="/openapi.json")
     # Order matters: last added runs first.
     app.add_middleware(RateLimitMiddleware)

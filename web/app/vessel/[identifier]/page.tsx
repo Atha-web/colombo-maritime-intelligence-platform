@@ -19,7 +19,6 @@ function asMapVessel(v: VesselDetail): MapVessel | null {
     imo: v.imo, mmsi: v.mmsi, name: v.name, category: v.category, lat: p.lat, lon: p.lon, sog: p.sog, cog: p.cog, heading: p.heading,
     destination: v.destination, observed_at: p.observed_at, stale: p.stale, colombo_bound: v.colombo_bound,
     call_status: v.port_call && !["departed", "cancelled"].includes(v.port_call.status) ? v.port_call.status : null,
-    is_simulated: v.is_simulated,
   };
 }
 
@@ -60,7 +59,6 @@ export default function VesselPage() {
         <p className="small" style={{ margin: "0 0 6px" }}><Link href="/">← Dashboard</Link></p>
         <div className="row">
           <h1>{v.name}</h1>
-          {v.is_simulated && <LabelChip label="DEMO DATA" />}
           {call && <StatusBadge status={closed ? undefined : call.status} label={`Colombo: ${call.status_label}`} />}
         </div>
         <p className="muted" style={{ margin: "4px 0 0" }}>

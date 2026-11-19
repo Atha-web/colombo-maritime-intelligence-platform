@@ -35,25 +35,25 @@ class Duration:
     observed: bool
 
 
-def _observed(db: Session, category: str, start_col, end_col, simulated: bool) -> list[float]:
+def _observed(db: Session, category: str, start_col, end_col) -> list[float]:
     rows = db.execute(
         select(start_col, end_col)
         .join(Vessel, Vessel.id == PortCall.vessel_id)
-        .where(Vessel.category == category, PortCall.is_simulated == simulated,
+        .where(Vessel.category == category,
                start_col.is_not(None), end_col.is_not(None))
     ).all()
     return [(e - s).total_seconds() / 3600 for s, e in rows if e > s]
 
 
-def expected_wait(db: Session, category: str, simulated: bool) -> Duration:
-    obs = _observed(db, category, PortCall.arrival_actual, PortCall.berth_time_actual, simulated)
+def expected_wait(db: Session, category: str) -> Duration:
+    obs = _observed(db, category, PortCall.arrival_actual, PortCall.berth_time_actual)
     if len(obs) >= MIN_SAMPLES:
         return Duration(median(obs), SPREAD, f"median of {len(obs)} observed Colombo calls", True)
     return Duration(PRIORS.get(category, PRIORS["unknown"])[0], SPREAD, "generic prior (not measured at Colombo)", False)
 
 
-def expected_stay(db: Session, category: str, simulated: bool) -> Duration:
-    obs = _observed(db, category, PortCall.berth_time_actual, PortCall.departure_actual, simulated)
+def expected_stay(db: Session, category: str) -> Duration:
+    obs = _observed(db, category, PortCall.berth_time_actual, PortCall.departure_actual)
     if len(obs) >= MIN_SAMPLES:
         return Duration(median(obs), SPREAD, f"median of {len(obs)} observed Colombo calls", True)
     return Duration(PRIORS.get(category, PRIORS["unknown"])[1], SPREAD, "generic prior (not measured at Colombo)", False)

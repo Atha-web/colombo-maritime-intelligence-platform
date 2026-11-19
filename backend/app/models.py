@@ -42,7 +42,6 @@ class Vessel(Base):
     position_received_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     position_source: Mapped[str | None] = mapped_column(String(40))
 
-    is_simulated: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime)
 
@@ -106,7 +105,6 @@ class PortCall(Base):
     official: Mapped[bool] = mapped_column(Boolean, default=False)  # True when from an authorised schedule
     prediction_method: Mapped[str | None] = mapped_column(String(80))
     confidence: Mapped[str | None] = mapped_column(String(12))  # low | medium | high
-    is_simulated: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     opened_at: Mapped[datetime] = mapped_column(UTCDateTime)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime)
     closed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)

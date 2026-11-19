@@ -29,8 +29,6 @@ def _ensure_sources() -> None:
         if s.feed_mode == "aisstream":
             if db.get(DataSource, "AISstream") is None:
                 record_source(db, "AISstream", "ais_stream", status="connecting" if s.aisstream_api_key else "not_configured")
-        elif s.feed_mode == "simulator":
-            record_source(db, "Simulator (DEMO DATA)", "simulator", status="connecting")
         if db.get(DataSource, "SLPA schedule import") is None:
             record_source(db, "SLPA schedule import", "port_schedule", status="not_configured")
 
@@ -65,17 +63,35 @@ async def _lifecycle_loop(stop: asyncio.Event) -> None:
             pass
 
 
+def _retrain() -> None:
+    from app.db import SessionLocal
+    from app.ml import train
+
+    with SessionLocal() as db:
+        res = train.train(db)
+    log.info("ETA model retrain: deployed=%s reason=%s calls=%s samples=%s", res.deployed, res.reason, res.calls, res.samples)
+
+
+async def _retrain_loop(stop: asyncio.Event) -> None:
+    hours = get_settings().ml_retrain_hours
+    if hours <= 0:
+        return
+    while not stop.is_set():
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=hours * 3600)
+        except TimeoutError:
+            try:
+                await asyncio.to_thread(_retrain)
+            except Exception:  # noqa: BLE001
+                log.exception("ETA model retrain failed")
+
+
 async def run_runtime(stop: asyncio.Event) -> None:
     s = get_settings()
     await asyncio.to_thread(_ensure_sources)
-    tasks: list[asyncio.Task] = [asyncio.create_task(_lifecycle_loop(stop), name="lifecycle")]
-    if s.feed_mode == "simulator":
-        from app.providers import simulator
-
-        writer = FeedWriter(simulator.SOURCE, "simulator")
-        tasks += [asyncio.create_task(writer.run(stop), name="writer"),
-                  asyncio.create_task(simulator.run(stop, writer), name="simulator")]
-    elif s.feed_mode == "aisstream":
+    tasks: list[asyncio.Task] = [asyncio.create_task(_lifecycle_loop(stop), name="lifecycle"),
+                                        asyncio.create_task(_retrain_loop(stop), name="ml-retrain")]
+    if s.feed_mode == "aisstream":
         from app.providers import aisstream
 
         writer = FeedWriter(aisstream.SOURCE, "ais_stream")

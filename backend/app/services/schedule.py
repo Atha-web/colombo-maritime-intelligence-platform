@@ -80,8 +80,7 @@ def import_schedule(db: Session, fileobj, label: str = SOURCE, now: datetime | N
             vessel.colombo_bound_basis = f"Port schedule: {reference or label}"
             call = db.scalar(select(PortCall).where(PortCall.vessel_id == vessel.id, PortCall.status.in_(ACTIVE)))
             if call is None:
-                call = PortCall(vessel_id=vessel.id, status="expected", opened_at=now, updated_at=now,
-                                is_simulated=vessel.is_simulated)
+                call = PortCall(vessel_id=vessel.id, status="expected", opened_at=now, updated_at=now)
                 db.add(call)
                 result.imported += 1
             else:

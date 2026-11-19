@@ -8,14 +8,15 @@ Built from the PRD and starter project in `Reference Files/` (left untouched).
 
 > **Read this first: what is real and what is not**
 >
-> * Out of the box the site runs on a **simulator**: ~24 *synthetic* ships (named `SIM …`) that follow sea lanes into Colombo,
->   anchor, berth and leave. Everything is labelled **DEMO DATA**. It exists so the whole system can be seen working without credentials.
-> * **Real, live ships need a data feed.** Set `FEED_MODE=aisstream` and a free [aisstream.io](https://aisstream.io) key
->   (`AISSTREAM_API_KEY`). That feed covers only the configured area (default: Arabian Sea and Bay of Bengal approaches), so
->   a ship can be found only after the feed has seen it. Worldwide search needs a licensed vessel catalogue.
-> * **Official berth and terminal data does not exist in this repo.** Anchorage, berthing and departure are *inferred from AIS*
->   using approximate geofences. Berthing/departure predictions use generic average durations until enough Colombo history is
+> * There is **no demo or synthetic data** in this project. With no data feed configured the site shows no vessels and says so.
+> * **Live ships need a free [aisstream.io](https://aisstream.io) API key.** Create one there, put it in `backend/.env` as
+>   `AISSTREAM_API_KEY=...`, and restart. The feed covers only the configured area (default: Arabian Sea and Bay of Bengal
+>   approaches), so a ship can be found only after the feed has seen it. Worldwide search needs a licensed vessel catalogue.
+> * **Official berth and terminal data is not included.** Anchorage, berthing and departure are *inferred from AIS* using
+>   approximate geofences, and berthing/departure predictions use generic average durations until enough Colombo history is
 >   recorded. Both are labelled as such. An authorised SLPA/terminal CSV can be imported (see below).
+> * The **learned ETA model starts untrained** because it needs real completed voyages. Until then the distance/speed
+>   baseline is used (see "How the predictions work").
 > * Informational only. Not for navigation or dispatch.
 
 ## Run it
@@ -23,10 +24,11 @@ Built from the PRD and starter project in `Reference Files/` (left untouched).
 Requirements: Python 3.12+ and Node 22+ (Docker is optional).
 
 ```bash
-# 1. API + simulator (SQLite, no setup)
+# 1. API (SQLite, no database server needed)
 cd backend
 python -m venv .venv && source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements-dev.txt
+# copy .env.example to .env and set AISSTREAM_API_KEY, then:
 uvicorn app.main:app --port 8000                          # API docs: http://localhost:8000/docs
 
 # 2. Website
@@ -35,13 +37,11 @@ npm install
 npm run dev                                               # http://localhost:3000
 ```
 
-Live AIS: copy `.env.example` to `backend/.env`, set `FEED_MODE=aisstream` and `AISSTREAM_API_KEY`, restart the API.
-
 Docker (PostgreSQL + API + worker + web): copy `.env.example` to `.env`, set `POSTGRES_PASSWORD`, then `docker compose up --build`.
 Put `deploy/nginx.conf` (TLS, WebSocket proxying, per-IP limits) in front for a public deployment.
 The Docker files were written to follow the same configuration as the tested local setup but were **not run** in this build.
 
-Tests: `cd backend && pytest` (84 tests) and `cd web && npm test && npm run typecheck`.
+Tests: `cd backend && pytest` (88 tests) and `cd web && npm test && npm run typecheck`.
 
 ## What it does
 
@@ -56,7 +56,7 @@ Tests: `cd backend && pytest` (84 tests) and `cd web && npm test && npm run type
 | Prediction accuracy back-test and data-source health | `/status` |
 | Authorised schedule import with rejected-row report | `python -m app.services.schedule file.csv` |
 
-Every value carries a label: `AIS REPORTED`, `INFERRED FROM AIS`, `PLATFORM ESTIMATE`, `OFFICIAL PORT DATA` or `DEMO DATA`.
+Every value carries a label: `AIS REPORTED`, `INFERRED FROM AIS`, `PLATFORM ESTIMATE` or `OFFICIAL PORT DATA`.
 
 ## How the predictions work
 
@@ -64,20 +64,26 @@ Each Colombo call moves through `expected → approaching → anchorage → bert
 Stages are inferred from the latest AIS position, approximate Colombo geofences and a stationary-time rule
 (`backend/app/services/lifecycle.py`). Times from the AIS `Timestamp` field are not used as clock times (see below).
 
-* **Arrival ETA** (`app/eta.py`): route-aware distance (sails around the south of Sri Lanka for eastern traffic) ÷ a blend of current and
-  recent median speed, plus a slower final approach. Gives a range that widens with distance and speed variability, and a
+* **Arrival ETA, baseline** (`app/eta.py`): route-aware distance (sails around the south of Sri Lanka for eastern traffic) ÷ a blend of
+  current and recent median speed, plus a slower final approach. Gives a range that widens with distance and speed variability, and a
   confidence rating. Computed from the position's observation time, never from "now", and refused for very old positions.
+* **Arrival ETA, learned model** (`app/ml/`): gradient boosting learns how real Colombo arrivals differ from the baseline (log-ratio),
+  with 10%/90% quantile models for an 80% interval. Features: route distance, speed and its variability, heading relative to the port,
+  vessel type and size. It trains on completed calls collected by this platform, evaluated on **held-out voyages** (split by call, so no
+  leakage). It is deployed only if it cuts held-out error by at least 5% and its interval coverage is sensible; otherwise the baseline
+  keeps serving. It retrains daily in the worker (`ML_RETRAIN_HOURS`) once `ML_MIN_CALLS` (default 30) calls exist, or manually with
+  `python -m app.ml.train`. Status and held-out metrics are on `/status` and `GET /api/v1/model`.
 * **Berthing time**: arrival + expected waiting time. **Departure time**: berthing + expected stay.
 * The wait/stay durations start as **generic priors by vessel type, not measured at Colombo**. After 5 completed calls per type they are
   replaced automatically by the observed median (`app/services/durations.py`). The UI says which is in use.
 * Every material prediction is stored (`predictions` table) and later compared with the inferred actual time (`/status`).
-* Not used yet: weather, congestion, berth assignment, machine learning. A learned model is only sensible once verified
-  historical events exist; the data model already records what it would need.
+* Berthing and departure use observed medians rather than a learned model, because they need terminal event history we do not have.
+* Not used: weather (free marine-weather APIs such as Open-Meteo are restricted to non-commercial use), congestion, berth assignment.
 
 ## Architecture
 
 ```
-AISstream / Simulator ─► provider adapter ─► validate, de-duplicate, throttle ─► DB (SQLite dev / PostgreSQL prod)
+AISstream ─► provider adapter ─► validate, de-duplicate, throttle ─► DB (SQLite dev / PostgreSQL prod)
 authorised schedule CSV ───────────────────────────────────────────────────────►        │
                                              lifecycle engine (stages + predictions) ◄──┤
                                              FastAPI REST + WebSocket ◄─────────────────┘ ─► Next.js site
@@ -88,6 +94,7 @@ adding a paid catalogue or port-call API means writing one more adapter that emi
 
 ## Changes from the starter project
 
+* Removed the starter's synthetic demo vessels and the simulator entirely.
 * Replaced PostGIS-only SQL with portable SQLAlchemy models (tests and local runs need no database server). Geofences are simple polygons.
 * **Bug fixes:** AIS types 35–37 (military, sailing, pleasure craft) were treated as commercial; the AIS `Timestamp` field
   (seconds 0–59) was parsed as a Unix epoch, giving 1970 dates; the ETA was added to "now" instead of the position time.

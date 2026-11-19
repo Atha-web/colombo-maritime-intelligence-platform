@@ -20,10 +20,9 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:3000"
 
     # Where vessel data comes from:
-    #   simulator - clearly-labelled synthetic traffic (default, needs no credentials)
-    #   aisstream - live AIS from aisstream.io (needs AISSTREAM_API_KEY)
+    #   aisstream - live AIS from aisstream.io (needs a free AISSTREAM_API_KEY) (default)
     #   none      - serve stored data only; run ingestion elsewhere
-    feed_mode: Literal["simulator", "aisstream", "none"] = "simulator"
+    feed_mode: Literal["aisstream", "none"] = "aisstream"
     # Run the feed + lifecycle engine inside the API process (single-process deployments).
     embedded_worker: bool = True
 
@@ -38,11 +37,10 @@ class Settings(BaseSettings):
     lifecycle_interval_s: int = Field(30, ge=5)
     stationary_dwell_minutes: int = Field(10, ge=0, description="Stationary time before anchorage/berth is inferred")
 
-    # Simulator tuning
-    sim_vessel_count: int = Field(24, ge=1, le=200)
-    sim_tick_s: int = Field(10, ge=1)
-    sim_dwell_scale: float = Field(1.0, gt=0, description="Multiplier for simulated anchorage wait and berth stay")
-    sim_seed: int | None = None
+    # Learned ETA model (app/ml). Retrains from completed Colombo calls; 0 disables scheduled retraining.
+    model_dir: str = "./data/models"
+    ml_min_calls: int = Field(30, ge=5)
+    ml_retrain_hours: int = Field(24, ge=0)
 
     # Public API protection (per client IP). Put a CDN/reverse-proxy limit in front for production.
     rate_limit_per_minute: int = Field(240, ge=1)
@@ -61,11 +59,6 @@ class Settings(BaseSettings):
     @property
     def aisstream_boxes(self) -> list:
         return json.loads(self.aisstream_bbox_json)
-
-    @property
-    def show_simulated(self) -> bool:
-        """Simulated records are only exposed when the simulator is the active feed."""
-        return self.feed_mode == "simulator"
 
 
 @lru_cache

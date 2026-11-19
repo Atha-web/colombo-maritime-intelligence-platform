@@ -24,7 +24,6 @@ export type VesselBrief = {
   category_label: string;
   destination: string | null;
   colombo_bound: boolean;
-  is_simulated: boolean;
 };
 
 export type VesselSummary = VesselBrief & { position: Position | null; call_status: string | null };
@@ -76,7 +75,6 @@ export type PortCall = {
   confidence: string | null;
   prediction_method: string | null;
   updated_at: string;
-  is_simulated: boolean;
   timeline: TimelineStage[] | null;
   events: PortEvent[] | null;
 };
@@ -130,7 +128,6 @@ export type MapVessel = {
   stale: boolean;
   colombo_bound: boolean;
   call_status: string | null;
-  is_simulated: boolean;
 };
 
 export type MapResponse = { generated_at: string; count: number; vessels: MapVessel[] };
@@ -147,7 +144,6 @@ export type Summary = {
   tracked_vessels: number;
   latest_position_at: string | null;
   feed_mode: string;
-  simulated: boolean;
   window_note: string;
 };
 
@@ -157,8 +153,8 @@ export type Meta = {
   name: string;
   version: string;
   feed_mode: string;
-  simulated: boolean;
   feed_description: string;
+  feed_warning: string | null;
   port: { name: string; unlocode: string; lat: number; lon: number; approach_radius_nm: number };
   stale_after_minutes: number;
   labels: Record<string, string>;
@@ -187,4 +183,16 @@ export type Geofences = {
 };
 
 export type AccuracyRow = { horizon: string; samples: number; mae_hours: number; bias_hours: number };
-export type Accuracy = { calls_evaluated: number; kinds: Record<string, AccuracyRow[]>; note: string; simulated: boolean };
+export type Accuracy = { calls_evaluated: number; kinds: Record<string, AccuracyRow[]>; note: string };
+export type ModelStatus = {
+  deployed: boolean;
+  method: string;
+  completed_calls: number;
+  required_calls?: number;
+  reason?: string;
+  version?: string;
+  trained_at?: string;
+  calls?: number;
+  samples?: number;
+  metrics?: { holdout_samples: number; mae_baseline_h: number; mae_model_h: number; improvement: number; interval_coverage: number };
+};

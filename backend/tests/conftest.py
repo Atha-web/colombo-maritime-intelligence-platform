@@ -41,14 +41,14 @@ def ingestor():
 
 
 def make_vessel(db, ingestor, mmsi="636000001", name="TEST CARRIER", ship_type=70, destination="COLOMBO",
-                imo=None, simulated=False, now=T0):
+                imo=None, now=T0):
     ingestor.apply_static(db, [StaticUpdate(mmsi=mmsi, source="test", name=name, ship_type=ship_type,
-                                            destination=destination, imo=imo, simulated=simulated)], now=now)
+                                            destination=destination, imo=imo)], now=now)
     db.commit()
 
 
-def move(db, ingestor, mmsi, lat, lon, at, sog=12.0, nav=0, simulated=False):
+def move(db, ingestor, mmsi, lat, lon, at, sog=12.0, nav=0):
     """Deliver one position report observed at `at` and received at `at`."""
     ingestor.apply_positions(db, [PositionUpdate(mmsi=mmsi, lat=lat, lon=lon, observed_at=at, source="test",
-                                                 sog=sog, cog=90.0, nav_status=nav, simulated=simulated)], now=at)
+                                                 sog=sog, cog=90.0, nav_status=nav)], now=at)
     db.commit()

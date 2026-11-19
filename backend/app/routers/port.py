@@ -49,7 +49,7 @@ def build_map_snapshot() -> dict:
         vessels = [MapVessel(imo=v.imo, mmsi=v.mmsi, name=v.name, category=v.category, lat=v.lat, lon=v.lon, sog=v.sog,
                              cog=v.cog, heading=v.heading, destination=v.destination, observed_at=v.position_at,
                              stale=is_stale(v.position_at, now), colombo_bound=v.colombo_bound,
-                             call_status=calls.get(v.id), is_simulated=v.is_simulated) for v in rows]
+                             call_status=calls.get(v.id)) for v in rows]
     return MapResponse(generated_at=now, count=len(vessels), vessels=vessels).model_dump(mode="json")
 
 
@@ -80,7 +80,7 @@ def summary(db: Session = Depends(get_db)) -> Summary:
         at_berth=count(PortCall.status == "berthed"),
         departing_next_24h=count(PortCall.status == "berthed", PortCall.departure_predicted <= now + timedelta(hours=24)),
         departed_24h=count(PortCall.status == "departed", PortCall.closed_at >= now - timedelta(hours=24)),
-        tracked_vessels=tracked, latest_position_at=latest, feed_mode=s.feed_mode, simulated=s.show_simulated,
+        tracked_vessels=tracked, latest_position_at=latest, feed_mode=s.feed_mode,
         window_note="Counts come from the platform's current port-call records; vessels are tracked only inside the "
                     "configured feed area and last-6-hours map window.")
 
@@ -164,8 +164,7 @@ def accuracy(db: Session = Depends(get_db)) -> dict:
                      for h, errs in sorted(buckets.items())]
     return {"calls_evaluated": len(evaluated), "kinds": out,
             "note": "Bias > 0 means predictions were later than the inferred actual time. Actual times are themselves "
-                    "inferred from AIS and approximate geofences, so this measures consistency, not official accuracy.",
-            "simulated": get_settings().show_simulated}
+                    "inferred from AIS and approximate geofences, so this measures consistency, not official accuracy."}
 
 
 @router.get("/geofences", summary="Approximate geofences used for inferred events")

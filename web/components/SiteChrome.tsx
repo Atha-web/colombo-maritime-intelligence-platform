@@ -42,15 +42,8 @@ export function FeedBanner() {
     return () => c.abort();
   }, []);
   if (!meta) return null;
-  if (meta.simulated) {
-    return (
-      <div className="banner" role="note">
-        <div className="inner"><strong>DEMO DATA.</strong> {meta.feed_description} Connect a live AIS feed to see real vessels.</div>
-      </div>
-    );
-  }
-  if (meta.feed_mode === "none") {
-    return <div className="banner" role="note"><div className="inner">{meta.feed_description}</div></div>;
+  if (meta.feed_warning) {
+    return <div className="banner" role="status"><div className="inner"><strong>No live data yet.</strong> {meta.feed_warning}</div></div>;
   }
   return null;
 }

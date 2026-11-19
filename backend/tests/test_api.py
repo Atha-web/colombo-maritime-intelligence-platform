@@ -19,16 +19,14 @@ def client(db):
 
 @pytest.fixture()
 def fleet(db, ingestor):
-    """A few real-looking (non-simulated) vessels in different stages, timestamped 'now' so they are visible."""
+    """A few real-looking vessels in different stages, timestamped 'now' so they are visible."""
     now = utcnow()
     make_vessel(db, ingestor, "636000001", "ALPHA CARRIER", 70, "COLOMBO", imo="9074729", now=now)
     make_vessel(db, ingestor, "636000002", "BRAVO TANKER", 80, "LKCMB", now=now)
     make_vessel(db, ingestor, "636000003", "CHARLIE YACHT", 37, "COLOMBO", now=now)   # unclassified/non-commercial
-    make_vessel(db, ingestor, "636000004", "DELTA SIM", 70, "COLOMBO", simulated=True, now=now)
     move(db, ingestor, "636000001", 7.5, 76.0, now - timedelta(seconds=30), sog=14.0)
     move(db, ingestor, "636000002", 6.95, 79.845, now - timedelta(seconds=30), sog=0.0, nav=5)
     move(db, ingestor, "636000003", 7.4, 77.0, now - timedelta(seconds=30), sog=6.0)
-    move(db, ingestor, "636000004", 7.6, 76.5, now - timedelta(seconds=30), sog=14.0, simulated=True)
     lifecycle.run_cycle(db, now=now)
     db.commit()
 
@@ -37,8 +35,8 @@ def test_health_ready_and_meta(client):
     assert client.get("/health").json() == {"status": "ok"}
     assert client.get("/ready").json()["database"] == "ok"
     meta = client.get("/api/v1/meta").json()
-    assert meta["feed_mode"] == "none" and meta["simulated"] is False
-    assert set(meta["labels"]) == {"ais", "official", "inferred", "estimate", "demo"}
+    assert meta["feed_mode"] == "none"
+    assert set(meta["labels"]) == {"ais", "official", "inferred", "estimate"}
     assert "navigation" in meta["disclaimer"].lower()
 
 
@@ -64,9 +62,8 @@ def test_search_matches_words_in_any_order(client, fleet):
     assert client.get("/api/v1/search", params={"q": "alpha tanker"}).json()["count"] == 0
 
 
-def test_search_hides_unclassified_and_simulated_vessels(client, fleet):
+def test_search_hides_unclassified_vessels(client, fleet):
     assert client.get("/api/v1/search", params={"q": "yacht"}).json()["count"] == 0       # FR-006
-    assert client.get("/api/v1/search", params={"q": "delta sim"}).json()["count"] == 0   # FR-040
 
 
 def test_search_validation_and_no_result_message(client, fleet):

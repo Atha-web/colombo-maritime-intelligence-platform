@@ -10,10 +10,9 @@ from sqlalchemy.orm import Session
 from app.classify import normalize_name
 from app.db import get_db
 from app.deps import active_call_status, current_call, identifier_kind, public_vessel_filter, resolve_vessel
-from app.eta import predict_eta
-from app.config import get_settings
+from app.services.eta_service import eta_for_vessel
 from app.models import Position, Vessel
-from app.schemas import (LABEL_AIS, LABEL_DEMO, LABEL_ESTIMATE, LABEL_INFERRED, LABEL_OFFICIAL, SearchResponse,
+from app.schemas import (LABEL_AIS, LABEL_ESTIMATE, LABEL_INFERRED, LABEL_OFFICIAL, SearchResponse,
                          VesselDetail)
 from app.services.ingest import utcnow
 from app.services.presenters import port_call_out, vessel_summary
@@ -65,16 +64,13 @@ def vessel_detail(identifier: str = IDENT, db: Session = Depends(get_db)) -> Ves
             eta = {"available": False, "label": LABEL_ESTIMATE,
                    "reason": "No Colombo destination or port call is on record for this vessel, so no Colombo ETA is inferred."}
         else:
-            sogs = [s for (s,) in db.execute(select(Position.sog).where(
-                Position.vessel_id == v.id, Position.observed_at >= now - timedelta(hours=3))
-                .order_by(Position.observed_at.desc()).limit(40)).all()]
-            eta = predict_eta(v.lat, v.lon, v.sog, v.position_at, sogs, now, get_settings().stale_after_minutes).to_dict()
+            eta = eta_for_vessel(db, v, now).to_dict()
 
     return VesselDetail(
         **summary.model_dump(), callsign=v.callsign, ship_type=v.ship_type, length_m=v.length_m, beam_m=v.beam_m,
         draught_m=v.draught_m, reported_eta=v.reported_eta, colombo_bound_basis=v.colombo_bound_basis,
         first_seen_at=v.created_at, port_call=port_call_out(call, now, detail=True) if call else None, eta=eta,
-        labels={"position": LABEL_DEMO if v.is_simulated else LABEL_AIS, "reported_eta": LABEL_AIS,
+        labels={"position": LABEL_AIS, "reported_eta": LABEL_AIS,
                 "estimate": LABEL_ESTIMATE, "inferred": LABEL_INFERRED, "official": LABEL_OFFICIAL})
 
 
@@ -88,5 +84,5 @@ def vessel_track(identifier: str = IDENT, hours: int = Query(48, ge=1, le=720),
                       .order_by(Position.observed_at.desc()).limit(limit)).all()
     points = [{"lat": r.lat, "lon": r.lon, "sog": r.sog, "cog": r.cog, "observed_at": r.observed_at} for r in reversed(rows)]
     return {"mmsi": v.mmsi, "imo": v.imo, "name": v.name, "hours": hours, "count": len(points), "points": points,
-            "label": LABEL_DEMO if v.is_simulated else LABEL_AIS,
+            "label": LABEL_AIS,
             "note": "History is stored at most once per minute per vessel and only for the periods the feed was connected."}

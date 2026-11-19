@@ -11,7 +11,6 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
 from app.classify import is_valid_imo, is_valid_mmsi, normalize_name
-from app.config import get_settings
 from app.models import PortCall, Vessel
 from app.services.ingest import utcnow
 from app.services.lifecycle import ACTIVE
@@ -20,15 +19,13 @@ MAP_MAX_AGE = timedelta(hours=6)
 
 
 def public_vessel_filter() -> list:
-    """Only classified commercial vessels are public (FR-006); simulated rows only in simulator mode (FR-040)."""
+    """Only classified commercial vessels are public (FR-006)."""
     conds: list = [Vessel.is_commercial.is_(True)]
-    if not get_settings().show_simulated:
-        conds.append(Vessel.is_simulated.is_(False))
     return conds
 
 
 def public_call_filter() -> list:
-    return [] if get_settings().show_simulated else [PortCall.is_simulated.is_(False)]
+    return []
 
 
 def identifier_kind(q: str) -> str:

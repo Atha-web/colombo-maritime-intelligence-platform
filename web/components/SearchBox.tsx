@@ -85,7 +85,7 @@ export function SearchBox({ autoFocus = false }: { autoFocus?: boolean }) {
           {res?.results.map((v, i) => (
             <li key={v.mmsi} id={`${listId}-${i}`} role="option" aria-selected={i === active}
                 onMouseEnter={() => setActive(i)} onClick={() => go(i)}>
-              <strong>{v.name}</strong> {v.is_simulated && <LabelChip label="DEMO DATA" />}
+              <strong>{v.name}</strong>
               <div className="muted small">
                 {v.category_label} · {v.imo ? `IMO ${v.imo} · ` : ""}MMSI {v.mmsi}
                 {v.position ? ` · seen ${fmtAge(v.position.age_minutes)}${v.position.stale ? " (stale)" : ""}` : " · no position yet"}

@@ -137,7 +137,7 @@ def test_contact_loss_cancels_stale_expected_call(db, ingestor):
 
 def test_observed_durations_replace_priors_after_enough_calls(db, ingestor):
     from app.services.durations import MIN_SAMPLES, expected_stay, expected_wait
-    assert not expected_wait(db, "cargo", False).observed
+    assert not expected_wait(db, "cargo").observed
     from app.models import Vessel
     for i in range(MIN_SAMPLES):
         v = Vessel(mmsi=f"63600100{i}", name=f"V{i}", name_norm=f"V{i}", category="cargo", is_commercial=True,
@@ -147,7 +147,7 @@ def test_observed_durations_replace_priors_after_enough_calls(db, ingestor):
         db.add(PortCall(vessel_id=v.id, status="departed", opened_at=T0, updated_at=T0, arrival_actual=T0,
                         berth_time_actual=T0 + timedelta(hours=4), departure_actual=T0 + timedelta(hours=20)))
     db.commit()
-    wait, stay = expected_wait(db, "cargo", False), expected_stay(db, "cargo", False)
+    wait, stay = expected_wait(db, "cargo"), expected_stay(db, "cargo")
     assert wait.observed and round(wait.hours) == 4
     assert stay.observed and round(stay.hours) == 16
     assert "observed" in wait.basis

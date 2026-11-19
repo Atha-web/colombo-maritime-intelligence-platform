@@ -22,7 +22,9 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://maritime:${POSTGRES_PASSWORD}@db:5432/maritime
       EMBEDDED_WORKER: "false"        # ingestion runs in the worker container
+      MODEL_DIR: /data/models
       TRUST_PROXY_HEADERS: "true"     # behind nginx
+    volumes: ["model_data:/data"]
     ports: ["127.0.0.1:8000:8000"]
     depends_on:
       db: { condition: service_healthy }
@@ -32,7 +34,9 @@ services:
     build: ./backend
     command: ["python", "-m", "app.worker"]
     env_file: .env
+    volumes: ["model_data:/data"]
     environment:
+      MODEL_DIR: /data/models
       DATABASE_URL: postgresql+psycopg://maritime:${POSTGRES_PASSWORD}@db:5432/maritime
     depends_on:
       db: { condition: service_healthy }
@@ -50,3 +54,4 @@ services:
 
 volumes:
   maritime_db:
+  model_data:

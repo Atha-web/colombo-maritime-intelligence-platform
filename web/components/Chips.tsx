@@ -5,7 +5,6 @@ const LABEL_CLASS: Record<string, string> = {
   "INFERRED FROM AIS": "inferred",
   "PLATFORM ESTIMATE": "estimate",
   "OFFICIAL PORT DATA": "official",
-  "DEMO DATA": "demo",
 };
 
 const LABEL_HELP: Record<string, string> = {
@@ -13,7 +12,6 @@ const LABEL_HELP: Record<string, string> = {
   "INFERRED FROM AIS": "Derived by this platform from AIS positions and approximate geofences; not an official port event.",
   "PLATFORM ESTIMATE": "A prediction calculated by this platform; not an official time.",
   "OFFICIAL PORT DATA": "From an authorised port or terminal schedule.",
-  "DEMO DATA": "Synthetic demonstration data. No vessel shown is real.",
 };
 
 /** Provenance label required by the PRD: every time or position says where it came from. */

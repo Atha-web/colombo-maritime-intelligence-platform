@@ -12,8 +12,7 @@ const vesselCol: Col = {
   header: "Vessel",
   cell: (c) => (
     <>
-      <Link className="vessel-link" href={`/vessel/${c.vessel.imo ?? c.vessel.mmsi}`}>{c.vessel.name}</Link>{" "}
-      {c.vessel.is_simulated && <LabelChip label="DEMO DATA" />}
+      <Link className="vessel-link" href={`/vessel/${c.vessel.imo ?? c.vessel.mmsi}`}>{c.vessel.name}</Link>
       <span className="sub">{c.vessel.category_label} · {c.vessel.imo ? `IMO ${c.vessel.imo}` : `MMSI ${c.vessel.mmsi}`}</span>
     </>
   ),

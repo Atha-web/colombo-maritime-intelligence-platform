@@ -17,7 +17,7 @@ from app.geo import APPROACH_RADIUS_NM, PORT_NAME, PORT_REF, PORT_UNLOCODE
 from app.middleware import client_ip
 from app.models import DataSource
 from app.routers.port import build_map_snapshot, map_cache
-from app.schemas import LABEL_AIS, LABEL_DEMO, LABEL_ESTIMATE, LABEL_INFERRED, LABEL_OFFICIAL
+from app.schemas import LABEL_AIS, LABEL_ESTIMATE, LABEL_INFERRED, LABEL_OFFICIAL
 from app.services.ingest import utcnow
 
 log = logging.getLogger(__name__)
@@ -43,17 +43,37 @@ def meta() -> dict:
     s = get_settings()
     return {
         "name": "Colombo Maritime Intelligence", "version": __version__, "generated_at": utcnow(),
-        "feed_mode": s.feed_mode, "simulated": s.show_simulated,
-        "feed_description": ("SYNTHETIC demo traffic: no vessel shown is real." if s.show_simulated else
-                             "Live AIS from aisstream.io within the configured area." if s.feed_mode == "aisstream" else
+        "feed_mode": s.feed_mode,
+        "feed_description": ("Live AIS from aisstream.io within the configured area." if s.feed_mode == "aisstream" else
                              "No live feed attached; showing stored data only."),
         "port": {"name": PORT_NAME, "unlocode": PORT_UNLOCODE, "lat": PORT_REF[0], "lon": PORT_REF[1],
                  "approach_radius_nm": APPROACH_RADIUS_NM},
         "feed_area": s.aisstream_boxes if s.feed_mode == "aisstream" else None,
+        "feed_warning": (None if (s.feed_mode == "aisstream" and s.aisstream_api_key) else
+                         "The AIS feed is not configured (set AISSTREAM_API_KEY), so no vessels will appear." if s.feed_mode == "aisstream"
+                         else "No live feed is attached; only stored data is shown."),
         "stale_after_minutes": s.stale_after_minutes,
-        "labels": {"ais": LABEL_AIS, "official": LABEL_OFFICIAL, "inferred": LABEL_INFERRED, "estimate": LABEL_ESTIMATE, "demo": LABEL_DEMO},
+        "labels": {"ais": LABEL_AIS, "official": LABEL_OFFICIAL, "inferred": LABEL_INFERRED, "estimate": LABEL_ESTIMATE},
         "disclaimer": DISCLAIMER,
     }
+
+
+@router.get("/api/v1/model", tags=["system"], summary="Status of the learned ETA model")
+def model_status(db: Session = Depends(get_db)) -> dict:
+    from sqlalchemy import func
+
+    from app.ml.serve import model_info
+    from app.models import PortCall
+
+    s = get_settings()
+    done = db.scalar(select(func.count(PortCall.id)).where(PortCall.arrival_actual.is_not(None),
+                                                          PortCall.status.in_(("anchorage", "berthed", "departing", "departed")))) or 0
+    info = model_info()
+    if info:
+        return {"deployed": True, "method": f"gbm-eta-{info['version']}", **info, "completed_calls": done}
+    return {"deployed": False, "method": "route-aware-distance-speed-v1", "completed_calls": done, "required_calls": s.ml_min_calls,
+            "reason": f"Using the physical baseline. A learned model is trained automatically once {s.ml_min_calls} completed "
+                      f"Colombo calls are recorded ({done} so far) and only deployed if it beats the baseline on held-out voyages."}
 
 
 @router.get("/api/v1/sources", tags=["system"], summary="High-level data-source health")

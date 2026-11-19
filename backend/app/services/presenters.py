@@ -7,7 +7,7 @@ from app.classify import category_label, nav_status_label
 from app.config import get_settings
 from app.geo import distance_to_port_nm
 from app.models import PortCall, Vessel
-from app.schemas import (LABEL_AIS, LABEL_DEMO, LABEL_ESTIMATE, LABEL_INFERRED, LABEL_OFFICIAL, Estimate, EventOut,
+from app.schemas import (LABEL_AIS, LABEL_ESTIMATE, LABEL_INFERRED, LABEL_OFFICIAL, Estimate, EventOut,
                          PortCallOut, PositionOut, TimelineStage, VesselBrief, VesselSummary)
 
 STATUS_LABELS = {
@@ -28,12 +28,12 @@ def position_out(v: Vessel, now: datetime) -> PositionOut | None:
         lat=v.lat, lon=v.lon, sog=v.sog, cog=v.cog, heading=v.heading, nav_status=v.nav_status,
         nav_status_label=nav_status_label(v.nav_status), observed_at=v.position_at,
         received_at=v.position_received_at, source=v.position_source, age_minutes=round(age, 1),
-        stale=is_stale(v.position_at, now), label=LABEL_DEMO if v.is_simulated else LABEL_AIS)
+        stale=is_stale(v.position_at, now), label=LABEL_AIS)
 
 
 def vessel_brief(v: Vessel) -> VesselBrief:
     return VesselBrief(imo=v.imo, mmsi=v.mmsi, name=v.name, category=v.category, category_label=category_label(v.category),
-                       destination=v.destination, colombo_bound=v.colombo_bound, is_simulated=v.is_simulated)
+                       destination=v.destination, colombo_bound=v.colombo_bound)
 
 
 def vessel_summary(v: Vessel, now: datetime, call_status: str | None = None) -> VesselSummary:
@@ -111,7 +111,6 @@ def port_call_out(call: PortCall, now: datetime, *, detail: bool = False) -> Por
         departure_actual=call.departure_actual, port_exit_actual=call.port_exit_actual,
         terminal_name=call.terminal_name, berth_code=call.berth_code, source=call.source, official=official,
         confidence=call.confidence, prediction_method=call.prediction_method, updated_at=call.updated_at,
-        is_simulated=call.is_simulated,
         timeline=timeline(call) if detail else None,
         events=[EventOut(event_type=e.event_type, event_at=e.event_at, ingested_at=e.ingested_at, source=e.source,
                          inferred=e.inferred, confidence=e.confidence, detail=e.detail,
