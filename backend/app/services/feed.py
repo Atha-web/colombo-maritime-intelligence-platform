@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections import deque
+from collections import Counter, deque
 
 from app.db import session_scope
 from app.services.ingest import Ingestor, PositionUpdate, StaticUpdate, record_source
@@ -24,11 +24,17 @@ class FeedWriter:
         self._positions: deque[PositionUpdate] = deque(maxlen=MAX_BUFFER)
         self._statics: deque[StaticUpdate] = deque(maxlen=MAX_BUFFER)
         self.rejected = 0
+        self._reasons: Counter[str] = Counter()
         self._pending_error: tuple[str, str | None] | None = None
         self._pending_status: str | None = None
 
     def submit(self, update: PositionUpdate | StaticUpdate) -> None:
         (self._positions if isinstance(update, PositionUpdate) else self._statics).append(update)
+
+    def reject(self, reason: str) -> None:
+        """Count a record dropped before storage, with the reason (shown on the status page)."""
+        self.rejected += 1
+        self._reasons[reason] += 1
 
     def note_error(self, message: str, status: str | None = None) -> None:
         self._pending_error = (message, status)
@@ -41,16 +47,19 @@ class FeedWriter:
         statics = [self._statics.popleft() for _ in range(len(self._statics))]
         positions = [self._positions.popleft() for _ in range(len(self._positions))]
         rejected, self.rejected = self.rejected, 0
+        reasons, self._reasons = self._reasons, Counter()
         error, self._pending_error = self._pending_error, None
         status, self._pending_status = self._pending_status, None
         if not (statics or positions or rejected or error or status):
             return 0, 0
         ok = bad = 0
         with session_scope() as db:
-            a, r = self.ingestor.apply_static(db, statics)
-            b, s = self.ingestor.apply_positions(db, positions)
+            a, r = self.ingestor.apply_static(db, statics, reasons=reasons)
+            b, s = self.ingestor.apply_positions(db, positions, reasons=reasons)
             ok, bad = a + b, r + s + rejected
-            record_source(db, self.source, self.kind, ok=ok, rejected=bad,
+            if reasons:
+                log.info("%s rejected %d record(s): %s", self.source, sum(reasons.values()), dict(reasons))
+            record_source(db, self.source, self.kind, ok=ok, rejected=bad, reasons=dict(reasons),
                           error=error[0] if error else None, status=error[1] if error else status)
         return ok, bad
 

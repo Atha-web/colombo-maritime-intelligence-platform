@@ -109,3 +109,27 @@ def test_scheduled_berth_time_and_delay(db, ingestor):
     assert berth_delay(call) == (90, "predicted")
     call.berth_time_actual = call.berth_time_scheduled - timedelta(minutes=10)
     assert berth_delay(call) == (-10, "actual")
+
+
+def test_rejections_are_counted_by_reason(db, ingestor):
+    from collections import Counter
+
+    from app.services.ingest import record_source
+    make_vessel(db, ingestor)
+    move(db, ingestor, "636000001", 6.9, 79.8, T0)
+    reasons: Counter = Counter()
+    batch = [
+        PositionUpdate(mmsi="636000001", lat=6.9, lon=79.8, observed_at=T0, source="t"),                           # not newer
+        PositionUpdate(mmsi="123", lat=6.9, lon=79.8, observed_at=T0 + timedelta(minutes=1), source="t"),          # bad MMSI
+        PositionUpdate(mmsi="636000001", lat=95.0, lon=79.8, observed_at=T0 + timedelta(minutes=1), source="t"),   # coordinates
+        PositionUpdate(mmsi="636000001", lat=6.9, lon=79.8, observed_at=T0 + timedelta(hours=2), source="t"),      # future
+    ]
+    ingestor.apply_positions(db, batch, now=T0 + timedelta(minutes=2), reasons=reasons)
+    assert dict(reasons) == {"duplicate_or_old": 1, "invalid_mmsi": 1, "invalid_coordinates": 1, "bad_timestamp": 1}
+    record_source(db, "AISstream", "ais_stream", rejected=4, reasons=dict(reasons))
+    db.flush()  # sessions run with autoflush off
+    record_source(db, "AISstream", "ais_stream", rejected=1, reasons={"duplicate_or_old": 2})
+    db.commit()
+    from app.models import DataSource
+    import json as _json
+    assert _json.loads(db.get(DataSource, "AISstream").reject_reasons)["duplicate_or_old"] == 3

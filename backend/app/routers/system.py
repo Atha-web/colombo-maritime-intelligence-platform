@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections import defaultdict
 
@@ -83,6 +84,7 @@ def sources(db: Session = Depends(get_db)) -> dict:
     return {"generated_at": now, "sources": [{
         "name": r.name, "kind": r.kind, "status": r.status, "last_success_at": r.last_success_at,
         "last_record_at": r.last_record_at, "records_received": r.records_received, "records_rejected": r.records_rejected,
+        "reject_reasons": json.loads(r.reject_reasons or "{}"),
         "recent_error": bool(r.last_error_at and (now - r.last_error_at).total_seconds() < 3600),  # details stay in server logs
     } for r in rows]}
 

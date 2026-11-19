@@ -5,6 +5,15 @@ import { api } from "@/lib/api";
 import { fmtRelative, fmtTime } from "@/lib/format";
 import { usePolling } from "@/lib/usePolling";
 
+const REASON_TEXT: Record<string, string> = {
+  duplicate_or_old: "Duplicate or older than the stored position",
+  unusable_message: "Unusable message (no MMSI, position not available, or unused type)",
+  unparseable_json: "Unreadable message",
+  invalid_mmsi: "Invalid MMSI",
+  invalid_coordinates: "Invalid coordinates",
+  bad_timestamp: "Timestamp missing or in the future",
+};
+
 const STATUS_TEXT: Record<string, string> = {
   connected: "Connected", degraded: "Degraded", connecting: "Connecting", not_configured: "Not configured",
 };
@@ -39,7 +48,15 @@ export default function StatusPage() {
                   </td>
                   <td>{s.last_record_at ? <>{fmtTime(s.last_record_at)} <span className="sub">{fmtRelative(s.last_record_at)}</span></> : "—"}</td>
                   <td className="mono">{s.records_received.toLocaleString()}</td>
-                  <td className="mono">{s.records_rejected.toLocaleString()}</td>
+                  <td className="mono">
+                    {s.records_rejected.toLocaleString()}
+                    {Object.entries(s.reject_reasons ?? {}).sort((a, b) => b[1] - a[1]).map(([k, n]) => (
+                      <span className="sub" key={k} style={{ fontFamily: "inherit" }}>{n.toLocaleString()} × {REASON_TEXT[k] ?? k}</span>
+                    ))}
+                    {s.records_rejected > 0 && Object.keys(s.reject_reasons ?? {}).length === 0 && (
+                      <span className="sub" style={{ fontFamily: "inherit" }}>Reasons are recorded from now on</span>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>

@@ -172,6 +172,7 @@ export type Source = {
   last_record_at: string | null;
   records_received: number;
   records_rejected: number;
+  reject_reasons: Record<string, number>;
   recent_error: boolean;
 };
 

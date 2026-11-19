@@ -143,13 +143,14 @@ async def run(stop: asyncio.Event, writer: FeedWriter) -> None:
                     try:
                         payload = json.loads(raw)
                     except (ValueError, TypeError):
-                        writer.rejected += 1
+                        writer.reject("unparseable_json")
                         continue
                     if "error" in payload:  # e.g. invalid API key; surfaced on the status page
                         raise RuntimeError(f"AISstream error: {str(payload['error'])[:200]}")
                     update = parse_message(payload)
                     if update is None:
-                        writer.rejected += 1
+                        # no MMSI, position "not available", or a message type we don't use
+                        writer.reject("unusable_message")
                     else:
                         writer.submit(update)
         except asyncio.CancelledError:

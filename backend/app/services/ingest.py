@@ -5,7 +5,9 @@ Providers translate their payloads into PositionUpdate / StaticUpdate. This modu
 """
 from __future__ import annotations
 
+import json
 import logging
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -53,14 +55,24 @@ class StaticUpdate:
     eta: datetime | None = None
 
 
+def _position_problem(u: PositionUpdate, now: datetime) -> str | None:
+    """Why a position is unusable (None = fine). Reasons are shown on the status page."""
+    if not is_valid_mmsi(u.mmsi):
+        return "invalid_mmsi"
+    if not (-90 <= u.lat <= 90 and -180 <= u.lon <= 180) or (u.lat == 0 and u.lon == 0):
+        return "invalid_coordinates"
+    if u.observed_at.tzinfo is None or u.observed_at > now + MAX_FUTURE:
+        return "bad_timestamp"
+    return None
+
+
 def _valid_position(u: PositionUpdate, now: datetime) -> bool:
-    return (
-        is_valid_mmsi(u.mmsi)
-        and -90 <= u.lat <= 90 and -180 <= u.lon <= 180
-        and not (u.lat == 0 and u.lon == 0)
-        and u.observed_at.tzinfo is not None
-        and u.observed_at <= now + MAX_FUTURE
-    )
+    return _position_problem(u, now) is None
+
+
+def _why(reasons: Counter | None, reason: str) -> None:
+    if reasons is not None:
+        reasons[reason] += 1
 
 
 def _clean(u: PositionUpdate) -> PositionUpdate:
@@ -87,15 +99,18 @@ class Ingestor:
             db.flush()
         return vessel
 
-    def apply_positions(self, db: Session, updates: list[PositionUpdate], now: datetime | None = None) -> tuple[int, int]:
+    def apply_positions(self, db: Session, updates: list[PositionUpdate], now: datetime | None = None,
+                        reasons: Counter | None = None) -> tuple[int, int]:
         now = now or utcnow()
         # Within one batch only the newest report per vessel matters for "latest" state.
         latest: dict[str, PositionUpdate] = {}
         history: dict[str, list[PositionUpdate]] = {}
         accepted = rejected = 0
         for u in updates:
-            if not _valid_position(u, now):
+            problem = _position_problem(u, now)
+            if problem:
                 rejected += 1
+                _why(reasons, problem)
                 continue
             u = _clean(u)
             history.setdefault(u.mmsi, []).append(u)
@@ -106,6 +121,7 @@ class Ingestor:
             vessel = self._get_or_create(db, mmsi, now)
             if vessel.position_at is not None and newest.observed_at <= vessel.position_at:
                 rejected += 1  # duplicate or out-of-order
+                _why(reasons, "duplicate_or_old")
                 continue
             accepted += 1
             vessel.lat, vessel.lon = newest.lat, newest.lon
@@ -128,12 +144,14 @@ class Ingestor:
                 self._last_history[vessel.id] = last
         return accepted, rejected
 
-    def apply_static(self, db: Session, updates: list[StaticUpdate], now: datetime | None = None) -> tuple[int, int]:
+    def apply_static(self, db: Session, updates: list[StaticUpdate], now: datetime | None = None,
+                     reasons: Counter | None = None) -> tuple[int, int]:
         now = now or utcnow()
         accepted = rejected = 0
         for u in updates:
             if not is_valid_mmsi(u.mmsi):
                 rejected += 1
+                _why(reasons, "invalid_mmsi")
                 continue
             vessel = self._get_or_create(db, u.mmsi, now)
             name = normalize_name(u.name)
@@ -164,7 +182,8 @@ class Ingestor:
 
 # ------------------------------------------------------------------ data-source health
 def record_source(db: Session, name: str, kind: str, *, ok: int = 0, rejected: int = 0,
-                  error: str | None = None, status: str | None = None, now: datetime | None = None) -> None:
+                  error: str | None = None, status: str | None = None, now: datetime | None = None,
+                  reasons: dict[str, int] | None = None) -> None:
     now = now or utcnow()
     src = db.get(DataSource, name)
     if src is None:
@@ -172,6 +191,11 @@ def record_source(db: Session, name: str, kind: str, *, ok: int = 0, rejected: i
         db.add(src)
     src.records_received = (src.records_received or 0) + ok
     src.records_rejected = (src.records_rejected or 0) + rejected
+    if reasons:
+        merged = json.loads(src.reject_reasons or "{}")
+        for k, v in reasons.items():
+            merged[k] = merged.get(k, 0) + v
+        src.reject_reasons = json.dumps(merged)
     if ok:
         src.last_success_at = src.last_record_at = now
         src.status = status or "connected"

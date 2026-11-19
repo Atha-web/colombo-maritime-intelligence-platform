@@ -162,4 +162,5 @@ class DataSource(Base):
     last_record_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     records_received: Mapped[int] = mapped_column(Integer, default=0)
     records_rejected: Mapped[int] = mapped_column(Integer, default=0)
+    reject_reasons: Mapped[str | None] = mapped_column(Text)  # JSON {reason: count}, cumulative
     updated_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
