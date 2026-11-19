@@ -1,0 +1,56 @@
+
+from sqlalchemy import select
+
+from app.models import PortCall
+from app.services import lifecycle, slpa
+from app.services.slpa import apply_programme, parse_programme, parse_slpa_time
+
+from .conftest import T0, make_vessel, move
+
+CSV = ("Date,ETA,ETB,B/No,Vessel,DIS,LOAD,Total,LOA,Service,STATUS,REF. NO,REMARKS,ETC\n"
+       "2026-11-19,1200 17/11,0005 20/11,3MS,TEST CARRIER,21,611,632,186M,ILANGA,M,REF1,,\n"
+       "2026-11-19,1700 19/11,EX: CICT,2MN,NOT SEEN YET,1,1,2,100M,MALE,M,REF2,,\n")
+
+
+def test_time_parsing_and_year_rollover():
+    from datetime import date
+    assert parse_slpa_time("0005 20/11", date(2026, 11, 19)).isoformat() == "2026-11-19T18:35:00+00:00"  # SLT -> UTC
+    assert parse_slpa_time("0900 02/01", date(2026, 12, 30)).year == 2027
+    assert parse_slpa_time("EX: CICT", date(2026, 11, 19)) is None
+
+
+def test_html_and_csv_parse_the_same():
+    html = ("<table><tr><th>Date</th><th>ETA</th><th>ETB</th><th>B/No</th><th>Vessel</th><th>REF. NO</th></tr>"
+            "<tr><td>2026-11-19</td><td>1200 17/11</td><td>0005 20/11</td><td>3MS</td><td>TEST CARRIER</td><td>REF1</td></tr></table>")
+    a, b = parse_programme(html)[0], parse_programme(CSV)[0]
+    assert (a.vessel, a.etb, a.berth, a.ref) == (b.vessel, b.etb, b.berth, b.ref)
+
+
+def test_apply_matches_by_name_and_reports_unmatched(db, ingestor):
+    make_vessel(db, ingestor, destination="SINGAPORE")
+    move(db, ingestor, "636000001", 6.0, 78.0, T0)
+    res = apply_programme(db, parse_programme(CSV), now=T0)
+    db.commit()
+    assert (res.imported, res.unmatched) == (1, ["NOT SEEN YET"])
+    call = db.scalar(select(PortCall))
+    assert call.official and call.berth_code == "3MS" and call.berth_time_scheduled is not None
+
+
+def test_berth_prediction_uses_schedule_and_never_precedes_it(db, ingestor):
+    make_vessel(db, ingestor, destination="SINGAPORE")
+    move(db, ingestor, "636000001", 6.0, 78.0, T0)
+    apply_programme(db, parse_programme(CSV), now=T0)
+    db.commit()
+    lifecycle.run_cycle(db, now=T0)
+    db.commit()
+    call = db.scalar(select(PortCall))
+    assert call.berth_time_predicted >= call.berth_time_scheduled
+    assert "SLPA scheduled berthing" in call.prediction_method
+    assert call.berth_time_lower < call.berth_time_predicted < call.berth_time_upper
+
+
+def test_robots_block_is_honoured(monkeypatch, db):
+    import pytest
+    monkeypatch.setattr(slpa, "_robots_allows", lambda url, agent: False)
+    with pytest.raises(slpa.RobotsDisallowed):
+        slpa.fetch_programme("https://www.slpa.lk/berthing-programme/", "MyBot/1.0")

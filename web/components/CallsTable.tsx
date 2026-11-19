@@ -27,6 +27,25 @@ const reportedEta: Col = {
 const predictedEta: Col = { header: "Predicted arrival", cell: (c) => c.arrival_actual && !c.eta ? <ActualCell at={c.arrival_actual} /> : <EstimateCell est={c.eta} confidence={c.confidence} /> };
 const distance: Col = { header: "Distance", cell: (c) => <span className="mono">{c.distance_nm != null ? `${fmtNum(c.distance_nm, 0)} nm` : "—"}</span> };
 const berthEst: Col = { header: "Predicted berthing", cell: (c) => c.berth_actual ? <ActualCell at={c.berth_actual} /> : <EstimateCell est={c.berth} /> };
+const berthSched: Col = {
+  header: "Scheduled vs actual berthing",
+  cell: (c) => {
+    if (!c.berth_scheduled) return <span className="muted small">No scheduled time</span>;
+    const d = c.berth_delay_minutes;
+    const abs = d == null ? null : Math.abs(d);
+    const span = abs == null ? "" : abs >= 60 ? `${Math.floor(abs / 60)} h ${abs % 60} min` : `${abs} min`;
+    const verdict = d == null ? "" : abs! <= 15 ? "on time" : d > 0 ? `${span} late` : `${span} early`;
+    return (
+      <>
+        <span className="mono">{fmtTime(c.berth_scheduled)}</span> <LabelChip label="OFFICIAL PORT DATA" />
+        <span className="sub">
+          {c.berth_actual ? `Berthed ${fmtTime(c.berth_actual)}` : c.berth?.at ? `Predicted ${fmtTime(c.berth.at)}` : "Awaiting berthing"}
+          {verdict ? ` · ${verdict}${c.berth_delay_basis === "predicted" ? " (projected)" : ""}` : ""}
+        </span>
+      </>
+    );
+  },
+};
 const depEst: Col = { header: "Predicted departure", cell: (c) => c.departure_actual ? <ActualCell at={c.departure_actual} /> : <EstimateCell est={c.departure} /> };
 const terminal: Col = {
   header: "Terminal / berth",
@@ -38,9 +57,9 @@ const terminal: Col = {
 const COLUMNS: Record<TableKind, Col[]> = {
   arrivals: [vesselCol, statusCol, distance, reportedEta, predictedEta, berthEst],
   anchorage: [vesselCol, { header: "At anchorage since", cell: (c) => <ActualCell at={c.anchorage_entry_actual} /> }, berthEst, depEst],
-  berths: [vesselCol, { header: "Alongside since", cell: (c) => <ActualCell at={c.berth_actual} /> }, terminal, depEst],
+  berths: [vesselCol, { header: "Alongside since", cell: (c) => <ActualCell at={c.berth_actual} /> }, berthSched, terminal, depEst],
   departures: [vesselCol, statusCol, depEst, { header: "Left berth", cell: (c) => <ActualCell at={c.departure_actual} /> }],
-  schedule: [vesselCol, statusCol, reportedEta, predictedEta, berthEst, depEst, terminal],
+  schedule: [vesselCol, statusCol, reportedEta, predictedEta, berthSched, berthEst, depEst, terminal],
 };
 
 const EMPTY: Record<TableKind, string> = {

@@ -12,7 +12,7 @@ import signal
 from app.config import get_settings
 from app.db import init_db, session_scope
 from app.models import DataSource
-from app.services import lifecycle
+from app.services import lifecycle, slpa
 from app.services.feed import FeedWriter
 from app.services.ingest import record_source, utcnow
 
@@ -29,6 +29,8 @@ def _ensure_sources() -> None:
         if s.feed_mode == "aisstream":
             if db.get(DataSource, "AISstream") is None:
                 record_source(db, "AISstream", "ais_stream", status="connecting" if s.aisstream_api_key else "not_configured")
+        if db.get(DataSource, slpa.SOURCE) is None:
+            record_source(db, slpa.SOURCE, "port_schedule", status="not_configured")
         if db.get(DataSource, "SLPA schedule import") is None:
             record_source(db, "SLPA schedule import", "port_schedule", status="not_configured")
 
@@ -63,6 +65,42 @@ async def _lifecycle_loop(stop: asyncio.Event) -> None:
             pass
 
 
+def _slpa_sync(allow_fetch: bool) -> None:
+    """One SLPA pass. The watch folder is checked every time; the website only when `allow_fetch` (rate-limited)."""
+    s = get_settings()
+    url = s.slpa_programme_url if allow_fetch else ""
+    try:
+        with session_scope() as db:
+            res = slpa.sync(db, watch_dir=s.slpa_watch_dir, url=url, agent=s.slpa_user_agent)
+        if res:
+            log.info("SLPA programme: rows=%d new=%d updated=%d unmatched=%d", res.rows, res.imported, res.updated, len(res.unmatched))
+    except slpa.RobotsDisallowed as exc:
+        log.warning("SLPA fetch skipped: %s", exc)
+        with session_scope() as db:
+            record_source(db, slpa.SOURCE, "port_schedule", error=str(exc), status="blocked_by_robots")
+    except Exception as exc:  # noqa: BLE001
+        log.exception("SLPA programme sync failed")
+        with session_scope() as db:
+            record_source(db, slpa.SOURCE, "port_schedule", error=f"{type(exc).__name__}: {exc}")
+
+
+async def _slpa_loop(stop: asyncio.Event) -> None:
+    s = get_settings()
+    if not (s.slpa_watch_dir or (s.slpa_programme_url and s.slpa_user_agent)):
+        return
+    loop = asyncio.get_running_loop()
+    next_fetch = 0.0
+    while not stop.is_set():
+        fetch_due = loop.time() >= next_fetch
+        if fetch_due:
+            next_fetch = loop.time() + s.slpa_poll_minutes * 60
+        await asyncio.to_thread(_slpa_sync, fetch_due)
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=60)
+        except TimeoutError:
+            pass
+
+
 def _retrain() -> None:
     from app.db import SessionLocal
     from app.ml import train
@@ -90,7 +128,8 @@ async def run_runtime(stop: asyncio.Event) -> None:
     s = get_settings()
     await asyncio.to_thread(_ensure_sources)
     tasks: list[asyncio.Task] = [asyncio.create_task(_lifecycle_loop(stop), name="lifecycle"),
-                                        asyncio.create_task(_retrain_loop(stop), name="ml-retrain")]
+                                        asyncio.create_task(_retrain_loop(stop), name="ml-retrain"),
+                                        asyncio.create_task(_slpa_loop(stop), name="slpa")]
     if s.feed_mode == "aisstream":
         from app.providers import aisstream
 

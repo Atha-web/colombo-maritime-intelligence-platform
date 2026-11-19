@@ -65,6 +65,9 @@ export type PortCall = {
   anchorage_entry_actual: string | null;
   berth: Estimate | null;
   berth_actual: string | null;
+  berth_scheduled: string | null;
+  berth_delay_minutes: number | null;
+  berth_delay_basis: "actual" | "predicted" | null;
   departure: Estimate | null;
   departure_actual: string | null;
   port_exit_actual: string | null;

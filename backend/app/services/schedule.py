@@ -5,6 +5,8 @@ Only import data you are permitted to use. Public web pages are not a licence to
 Required columns: vessel_name, imo, mmsi, eta, terminal, berth, source_reference
   * eta must be ISO-8601 *with a timezone offset* (e.g. 2026-11-20T06:30:00+05:30)
   * a row must identify the vessel by a valid IMO and/or MMSI; unknown vessels also need a valid MMSI
+Optional column: berth_time (scheduled berthing time, same ISO-8601 rule). It is stored as the official
+scheduled berth time and compared with the AIS-inferred actual berthing to report the delay.
 Rows that fail validation are rejected and reported; valid rows still import.
 """
 from __future__ import annotations
@@ -61,6 +63,8 @@ def import_schedule(db: Session, fileobj, label: str = SOURCE, now: datetime | N
             if mmsi and not is_valid_mmsi(mmsi):
                 raise ValueError(f"invalid MMSI {mmsi!r}")
             eta = _parse_eta(row["eta"])
+            berth_text = (row.get("berth_time") or "").strip()
+            berth_sched = _parse_eta(berth_text) if berth_text else None
             vessel = None
             if imo:
                 vessel = db.scalar(select(Vessel).where(Vessel.imo == imo))
@@ -86,6 +90,8 @@ def import_schedule(db: Session, fileobj, label: str = SOURCE, now: datetime | N
             else:
                 result.updated += 1
             call.eta_reported, call.official, call.source, call.source_reference = eta, True, label, reference
+            if berth_sched is not None:
+                call.berth_time_scheduled = berth_sched
             call.terminal_name = (row["terminal"] or "").strip() or call.terminal_name
             call.berth_code = (row["berth"] or "").strip() or call.berth_code
             call.updated_at = now

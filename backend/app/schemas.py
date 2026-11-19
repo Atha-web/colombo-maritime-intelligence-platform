@@ -82,6 +82,9 @@ class PortCallOut(BaseModel):
     anchorage_entry_actual: datetime | None
     berth: Estimate | None
     berth_actual: datetime | None
+    berth_scheduled: datetime | None = None
+    berth_delay_minutes: int | None = None  # actual (or predicted) minus scheduled; > 0 means late
+    berth_delay_basis: str | None = None    # "actual" | "predicted"
     departure: Estimate | None
     departure_actual: datetime | None
     port_exit_actual: datetime | None

@@ -92,3 +92,20 @@ def test_schedule_requires_columns(db):
     import pytest
     with pytest.raises(ValueError, match="missing required columns"):
         import_schedule(db, io.StringIO("vessel_name,eta\nX,2026-01-01T00:00:00Z\n"))
+
+
+def test_scheduled_berth_time_and_delay(db, ingestor):
+    from app.services.presenters import berth_delay
+    make_vessel(db, ingestor, destination="SINGAPORE")
+    csv_text = ("vessel_name,imo,mmsi,eta,terminal,berth,source_reference,berth_time\n"
+                "TEST CARRIER,,636000001,2026-11-20T06:30:00+05:30,JCT,J1,REF-1,2026-11-20T10:00:00+05:30\n")
+    res = import_schedule(db, io.StringIO(csv_text), now=T0)
+    db.commit()
+    assert res.imported == 1 and not res.rejected
+    call = db.scalar(select(PortCall))
+    assert call.berth_time_scheduled.isoformat().startswith("2026-11-20T04:30")
+    assert berth_delay(call) == (None, None)
+    call.berth_time_predicted = call.berth_time_scheduled + timedelta(minutes=90)
+    assert berth_delay(call) == (90, "predicted")
+    call.berth_time_actual = call.berth_time_scheduled - timedelta(minutes=10)
+    assert berth_delay(call) == (-10, "actual")

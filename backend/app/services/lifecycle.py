@@ -23,7 +23,7 @@ from app.config import get_settings
 from app.geo import HARBOUR_POLYGON, point_in_polygon, zone_of
 from app.models import PortCall, PortEvent, Position, Prediction, Vessel
 from app.services.eta_service import eta_for_vessel
-from app.services.durations import Duration, expected_stay, expected_wait
+from app.services.durations import Duration, expected_stay, PILOTAGE_HOURS, expected_wait, observed_schedule_delay
 from app.services.ingest import utcnow
 
 log = logging.getLogger(__name__)
@@ -175,7 +175,7 @@ def _band(base: datetime, d: Duration) -> tuple[datetime, datetime, datetime]:
     return base + timedelta(hours=h), base + timedelta(hours=h * (1 - d.spread)), base + timedelta(hours=h * (1 + d.spread))
 
 
-def _predict(db: Session, v: Vessel, call: PortCall, now: datetime) -> None:
+def _predict(db: Session, v: Vessel, call: PortCall, now: datetime, dur_cache: dict | None = None) -> None:
     # An observed (inferred) time replaces the prediction for that stage.
     if call.berth_time_actual:
         call.berth_time_predicted = call.berth_time_lower = call.berth_time_upper = None
@@ -183,8 +183,8 @@ def _predict(db: Session, v: Vessel, call: PortCall, now: datetime) -> None:
         call.departure_predicted = call.departure_lower = call.departure_upper = None
     if call.status in TERMINAL or call.status == "departing":
         return
-    wait = expected_wait(db, v.category)
-    stay = expected_stay(db, v.category)
+    wait = expected_wait(db, v.category, dur_cache)
+    stay = expected_stay(db, v.category, dur_cache)
     methods: list[str] = []
 
     eta_est = eta_model.EtaResult(available=False)
@@ -201,8 +201,22 @@ def _predict(db: Session, v: Vessel, call: PortCall, now: datetime) -> None:
         call.eta_predicted = call.eta_lower = call.eta_upper = None
 
     # --- berthing time
+    berth_method, berth_note = "arrival-plus-wait-v1", f"arrival + wait ({wait.basis})"
     if call.status in ("expected", "approaching", "anchorage"):
-        if call.anchorage_entry_actual or call.arrival_actual:
+        if call.berth_time_scheduled is not None:
+            # SLPA scheduled berthing, corrected by how late/early Colombo calls actually ran, and never earlier
+            # than physically possible (predicted arrival + pilotage) or than "soon".
+            delay = observed_schedule_delay(db, v.category, dur_cache)
+            base = call.berth_time_scheduled + timedelta(hours=delay[0] if delay else 0.0)
+            if eta_est.available:
+                base = max(base, eta_est.eta + timedelta(hours=PILOTAGE_HOURS))
+            base = max(base, now + timedelta(minutes=45))
+            half = timedelta(hours=max(1.0, 0.25 * (base - now).total_seconds() / 3600))
+            est, lo, hi = base, max(base - half, now + timedelta(minutes=20)), base + half
+            berth_method = "slpa-etb-v1"
+            berth_note = (f"SLPA scheduled berthing + median observed delay {delay[0]:+.1f} h over {delay[1]} calls" if delay
+                          else "SLPA scheduled berthing (no delay history yet)")
+        elif call.anchorage_entry_actual or call.arrival_actual:
             base = call.arrival_actual or call.anchorage_entry_actual
             est, lo, hi = _band(base, wait)
             floor = now + timedelta(hours=0.75)
@@ -216,8 +230,8 @@ def _predict(db: Session, v: Vessel, call: PortCall, now: datetime) -> None:
             est = lo = hi = None
         if est is not None:
             call.berth_time_predicted, call.berth_time_lower, call.berth_time_upper = est, lo, hi
-            methods.append(f"Berthing: arrival + wait ({wait.basis})")
-            _snapshot(db, call, "berth", est, lo, hi, "arrival-plus-wait-v1", {"wait_h": round(wait.hours, 1), "basis": wait.basis}, now)
+            methods.append(f"Berthing: {berth_note}")
+            _snapshot(db, call, "berth", est, lo, hi, berth_method, {"wait_h": round(wait.hours, 1), "basis": berth_note}, now)
         else:
             call.berth_time_predicted = call.berth_time_lower = call.berth_time_upper = None
 
@@ -259,6 +273,7 @@ def run_cycle(db: Session, now: datetime | None = None) -> dict[str, int]:
     settings = get_settings()
     dwell = timedelta(minutes=settings.stationary_dwell_minutes)
     opened = processed = 0
+    dur_cache: dict = {}
     for v in _candidates(db):
         call = _open_call(db, v.id)
         zone = zone_of(v.lat, v.lon)
@@ -283,7 +298,7 @@ def run_cycle(db: Session, now: datetime | None = None) -> dict[str, int]:
                 if e.ingested_at == now:
                     e.confidence = "low"
                     e.detail = f"{e.detail or ''} [first observed in this area; the true time was earlier]".strip()
-        _predict(db, v, call, now)
+        _predict(db, v, call, now, dur_cache)
         call.updated_at = now
         processed += 1
     db.flush()

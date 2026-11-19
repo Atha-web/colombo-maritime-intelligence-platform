@@ -42,6 +42,13 @@ class Settings(BaseSettings):
     ml_min_calls: int = Field(30, ge=5)
     ml_retrain_hours: int = Field(24, ge=0)
 
+    # SLPA Berthing Programme (scheduled berth times). Either drop the exported CSV into slpa_watch_dir, or set
+    # slpa_programme_url + slpa_user_agent to fetch it (robots.txt is always honoured; polling is >= 30 min).
+    slpa_watch_dir: str = "./data/slpa"
+    slpa_programme_url: str = ""
+    slpa_user_agent: str = ""
+    slpa_poll_minutes: int = Field(30, ge=30)
+
     # Public API protection (per client IP). Put a CDN/reverse-proxy limit in front for production.
     rate_limit_per_minute: int = Field(240, ge=1)
     search_rate_limit_per_minute: int = Field(40, ge=1)

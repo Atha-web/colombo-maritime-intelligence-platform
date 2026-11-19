@@ -93,10 +93,22 @@ def timeline(call: PortCall) -> list[TimelineStage]:
     return stages
 
 
+def berth_delay(call: PortCall) -> tuple[int | None, str | None]:
+    """Minutes by which berthing is (or is projected to be) later than the scheduled time."""
+    if call.berth_time_scheduled is None:
+        return None, None
+    if call.berth_time_actual is not None:
+        return round((call.berth_time_actual - call.berth_time_scheduled).total_seconds() / 60), "actual"
+    if call.berth_time_predicted is not None:
+        return round((call.berth_time_predicted - call.berth_time_scheduled).total_seconds() / 60), "predicted"
+    return None, None
+
+
 def port_call_out(call: PortCall, now: datetime, *, detail: bool = False) -> PortCallOut:
     v = call.vessel
     pos = position_out(v, now)
     official = call.official
+    delay, delay_basis = berth_delay(call)
     return PortCallOut(
         id=call.id, status=call.status, status_label=STATUS_LABELS.get(call.status, call.status),
         vessel=vessel_brief(v), position=pos,
@@ -106,7 +118,8 @@ def port_call_out(call: PortCall, now: datetime, *, detail: bool = False) -> Por
         eta=_est(call.eta_predicted, call.eta_lower, call.eta_upper, basis=_basis(call, "ETA")),
         arrival_actual=call.arrival_actual, anchorage_entry_actual=call.anchorage_entry_actual,
         berth=_est(call.berth_time_predicted, call.berth_time_lower, call.berth_time_upper, basis=_basis(call, "Berthing")),
-        berth_actual=call.berth_time_actual,
+        berth_actual=call.berth_time_actual, berth_scheduled=call.berth_time_scheduled,
+        berth_delay_minutes=delay, berth_delay_basis=delay_basis,
         departure=_est(call.departure_predicted, call.departure_lower, call.departure_upper, basis=_basis(call, "Departure")),
         departure_actual=call.departure_actual, port_exit_actual=call.port_exit_actual,
         terminal_name=call.terminal_name, berth_code=call.berth_code, source=call.source, official=official,

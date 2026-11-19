@@ -87,6 +87,7 @@ class PortCall(Base):
 
     arrival_actual: Mapped[datetime | None] = mapped_column(UTCDateTime)  # entered approach zone (inferred)
     anchorage_entry_actual: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    berth_time_scheduled: Mapped[datetime | None] = mapped_column(UTCDateTime)  # official/schedule berthing time, never overwritten
     berth_time_predicted: Mapped[datetime | None] = mapped_column(UTCDateTime)
     berth_time_lower: Mapped[datetime | None] = mapped_column(UTCDateTime)
     berth_time_upper: Mapped[datetime | None] = mapped_column(UTCDateTime)
