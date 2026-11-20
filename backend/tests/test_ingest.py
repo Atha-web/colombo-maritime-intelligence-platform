@@ -133,3 +133,16 @@ def test_rejections_are_counted_by_reason(db, ingestor):
     from app.models import DataSource
     import json as _json
     assert _json.loads(db.get(DataSource, "AISstream").reject_reasons)["duplicate_or_old"] == 3
+
+
+def test_history_is_kept_only_near_the_history_area_or_for_colombo_bound_ships(db, ingestor):
+    make_vessel(db, ingestor, mmsi="636000041", destination="SINGAPORE")              # not Colombo-bound
+    make_vessel(db, ingestor, mmsi="636000042", destination="COLOMBO", name="BOUND")  # Colombo-bound
+    for mmsi, lat, lon in (("636000041", 51.5, 0.0), ("636000042", 51.5, 0.0), ("636000041", 6.9, 79.8)):
+        move(db, ingestor, mmsi, lat, lon, T0 + timedelta(minutes=len(db.scalars(select(Position)).all()) + 1))
+    vessels = {v.mmsi: v.id for v in db.scalars(select(Vessel)).all()}
+    kept = [(p.vessel_id, round(p.lat)) for p in db.scalars(select(Position)).all()]
+    assert (vessels["636000041"], 52) not in kept          # far-away, not bound: latest position only
+    assert (vessels["636000042"], 52) in kept              # Colombo-bound: kept anywhere
+    assert (vessels["636000041"], 7) in kept               # inside the history area: kept
+    assert db.scalar(select(Vessel).where(Vessel.mmsi == "636000041")).lat == 6.9

@@ -82,8 +82,8 @@ def summary(db: Session = Depends(get_db)) -> Summary:
         departing_next_24h=count(PortCall.status == "berthed", PortCall.departure_predicted <= now + timedelta(hours=24)),
         departed_24h=count(PortCall.status == "departed", PortCall.closed_at >= now - timedelta(hours=24)),
         tracked_vessels=tracked, latest_position_at=latest, feed_mode=s.feed_mode,
-        window_note="Counts come from the platform's current port-call records; vessels are tracked only inside the "
-                    "configured feed area and last-6-hours map window.")
+        window_note="Counts come from the platform's current port-call records; the map shows "
+                    "vessels reported by the live AIS feed in the last 6 hours, worldwide (up to 2,000 most recent).")
 
 
 @router.get("/arrivals", response_model=CallsResponse, summary="Inbound vessels (expected and approaching)")

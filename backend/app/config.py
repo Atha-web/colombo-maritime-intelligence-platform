@@ -27,8 +27,12 @@ class Settings(BaseSettings):
     embedded_worker: bool = True
 
     aisstream_api_key: str = ""
-    # [[ [lat1, lon1], [lat2, lon2] ]] boxes. Default: Arabian Sea / Bay of Bengal approaches to Colombo.
-    aisstream_bbox_json: str = "[[[0.0, 68.0], [16.0, 92.0]]]"
+    # [[ [lat1, lon1], [lat2, lon2] ]] boxes (latitude first).
+    # Default: the whole world ([lat, lon] corners). The free feed is light (about 15 messages/s worldwide).
+    aisstream_bbox_json: str = "[[[-90.0, -180.0], [90.0, 180.0]]]"
+    # Position *history* (trails, ETA training) is stored only for Colombo-bound ships and ships inside this area:
+    # "lat_min,lon_min,lat_max,lon_max". Latest positions are kept for every ship, so the map stays global.
+    history_bbox: str = "0,68,16,92"
 
     # Ingestion tuning
     position_min_interval_s: int = Field(60, ge=1, description="Persist at most one history point per vessel per N seconds")
@@ -42,9 +46,10 @@ class Settings(BaseSettings):
     ml_min_calls: int = Field(30, ge=5)
     ml_retrain_hours: int = Field(24, ge=0)
 
-    # VesselAPI (https://vesselapi.com): second AIS source, terrestrial coverage. The free plan allows 150 calls a month,
+    # VesselAPI (https://vesselapi.com): optional regional AIS poller (terrestrial). Off by default: it covers only a small box. The free plan allows 150 calls a month,
     # so polling is budgeted (see app/providers/vesselapi.py). Showing its data publicly needs VesselAPI's consent.
     vesselapi_key: str = ""
+    vesselapi_poll_enabled: bool = False  # set true to poll vesselapi_bbox with the key above
     vesselapi_bbox: str = "79.2,6.2,80.4,7.7"  # lonLeft,latBottom,lonRight,latTop; lat span + lon span must be <= 4 degrees
     vesselapi_poll_minutes: int = Field(310, ge=15)
     vesselapi_monthly_budget: int = Field(140, ge=1, description="Max API calls per calendar month (free plan = 150)")
@@ -70,6 +75,11 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def history_box(self) -> tuple[float, float, float, float]:
+        lat0, lon0, lat1, lon1 = (float(x) for x in self.history_bbox.split(","))
+        return lat0, lon0, lat1, lon1
 
     @property
     def aisstream_boxes(self) -> list:

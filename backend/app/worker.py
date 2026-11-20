@@ -136,13 +136,13 @@ async def run_runtime(stop: asyncio.Event) -> None:
         writer = FeedWriter(aisstream.SOURCE, "ais_stream")
         tasks += [asyncio.create_task(writer.run(stop), name="writer"),
                   asyncio.create_task(aisstream.run(stop, writer), name="aisstream")]
-    if s.vesselapi_key:
+    if s.vesselapi_key and s.vesselapi_poll_enabled:
         from app.providers import vesselapi
 
         vwriter = FeedWriter(vesselapi.SOURCE, vesselapi.KIND)
         tasks += [asyncio.create_task(vwriter.run(stop), name="vesselapi-writer"),
                   asyncio.create_task(vesselapi.run(stop, vwriter), name="vesselapi")]
-    log.info("Runtime started (feed_mode=%s, vesselapi=%s)", s.feed_mode, bool(s.vesselapi_key))
+    log.info("Runtime started (feed_mode=%s, vesselapi=%s)", s.feed_mode, bool(s.vesselapi_key and s.vesselapi_poll_enabled))
     await stop.wait()
     await asyncio.gather(*tasks, return_exceptions=True)
     log.info("Runtime stopped")

@@ -90,14 +90,23 @@ class Ingestor:
         self._last_history: dict[int, datetime] = {}
 
     # ------------------------------------------------------------------ vessels
-    def _get_or_create(self, db: Session, mmsi: str, now: datetime) -> Vessel:
-        vessel = db.scalar(select(Vessel).where(Vessel.mmsi == mmsi))
+    def _get_or_create(self, db: Session, mmsi: str, now: datetime, cache: dict[str, Vessel] | None = None) -> Vessel:
+        vessel = cache.get(mmsi) if cache is not None else db.scalar(select(Vessel).where(Vessel.mmsi == mmsi))
         if vessel is None:
             vessel = Vessel(mmsi=mmsi, name="UNKNOWN", name_norm="UNKNOWN", category="unknown",
                             is_commercial=False, created_at=now, updated_at=now)
             db.add(vessel)
             db.flush()
+            if cache is not None:
+                cache[mmsi] = vessel
         return vessel
+
+    def _keep_history(self, vessel: Vessel, u: PositionUpdate) -> bool:
+        """Trails are stored for Colombo-bound ships and ships inside the history area only (keeps a global feed small)."""
+        if vessel.colombo_bound:
+            return True
+        lat0, lon0, lat1, lon1 = self._settings.history_box
+        return lat0 <= u.lat <= lat1 and lon0 <= u.lon <= lon1
 
     def apply_positions(self, db: Session, updates: list[PositionUpdate], now: datetime | None = None,
                         reasons: Counter | None = None) -> tuple[int, int]:
@@ -117,8 +126,9 @@ class Ingestor:
             if u.mmsi not in latest or u.observed_at > latest[u.mmsi].observed_at:
                 latest[u.mmsi] = u
 
+        known = {v.mmsi: v for v in db.scalars(select(Vessel).where(Vessel.mmsi.in_(list(latest))))} if latest else {}
         for mmsi, newest in latest.items():
-            vessel = self._get_or_create(db, mmsi, now)
+            vessel = self._get_or_create(db, mmsi, now, known)
             if vessel.position_at is not None and newest.observed_at <= vessel.position_at:
                 rejected += 1  # duplicate or out-of-order
                 _why(reasons, "duplicate_or_old")
@@ -132,6 +142,8 @@ class Ingestor:
                 vessel.name = normalize_name(newest.name)
                 vessel.name_norm = vessel.name
 
+            if not self._keep_history(vessel, newest):
+                continue
             last = self._last_history.get(vessel.id)
             interval = timedelta(seconds=self._settings.position_min_interval_s)
             for u in sorted(history[mmsi], key=lambda x: x.observed_at):
@@ -148,12 +160,13 @@ class Ingestor:
                      reasons: Counter | None = None) -> tuple[int, int]:
         now = now or utcnow()
         accepted = rejected = 0
+        known = {v.mmsi: v for v in db.scalars(select(Vessel).where(Vessel.mmsi.in_([u.mmsi for u in updates])))} if updates else {}
         for u in updates:
             if not is_valid_mmsi(u.mmsi):
                 rejected += 1
                 _why(reasons, "invalid_mmsi")
                 continue
-            vessel = self._get_or_create(db, u.mmsi, now)
+            vessel = self._get_or_create(db, u.mmsi, now, known)
             name = normalize_name(u.name)
             if name and name != "UNKNOWN":
                 vessel.name, vessel.name_norm = name, name

@@ -36,8 +36,8 @@ export default function Dashboard() {
   return (
     <div className="stack" style={{ gap: 18 }}>
       <section aria-labelledby="h-search" className="hero">
-        <h1 id="h-search">Track every vessel to and from the Port of Colombo</h1>
-        <p>Search any commercial vessel by name, IMO or MMSI to see where it is and when it is predicted to arrive, berth and depart.</p>
+        <h1 id="h-search">Track vessels worldwide, with Colombo port intelligence</h1>
+        <p>Search any vessel by name, IMO or MMSI to see where it is. For ships calling at Colombo, see predicted arrival, berthing and departure times.</p>
         <SearchBox />
       </section>
 
@@ -54,7 +54,7 @@ export default function Dashboard() {
       <div className="split">
         <section aria-labelledby="h-map" className="card">
           <div className="card-head">
-            <h2 id="h-map">Live map</h2>
+            <h2 id="h-map">Live map (worldwide)</h2>
             <Freshness ageSeconds={ageSeconds} />
           </div>
           {live.error && <p className="notice error" role="alert">{live.error}</p>}
