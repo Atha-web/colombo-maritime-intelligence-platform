@@ -160,8 +160,14 @@ def parse_programme(text: str) -> list[ProgrammeRow]:
 
 # ---------------------------------------------------------------- applying
 def _match_vessel(db: Session, name: str) -> Vessel | None:
-    return db.scalar(select(Vessel).where(Vessel.name_norm == name, or_(Vessel.is_commercial.is_(True), Vessel.ship_type.is_(None)))
-                     .order_by(Vessel.position_at.desc().nulls_last()).limit(1))
+    """The ship with this name, or None. Names are not unique worldwide: when several ships share one, only a ship already
+    heading for Sri Lanka counts, and if that is still not exactly one ship the match is ambiguous and we wait for AIS."""
+    base = (select(Vessel).where(Vessel.name_norm == name, or_(Vessel.is_commercial.is_(True), Vessel.ship_type.is_(None)))
+            .order_by(Vessel.position_at.desc().nulls_last()))
+    ships = list(db.scalars(base.limit(2)))
+    if len(ships) > 1:
+        ships = list(db.scalars(base.where(or_(Vessel.colombo_bound.is_(True), Vessel.lk_port.is_not(None))).limit(2)))
+    return ships[0] if len(ships) == 1 else None
 
 
 def _upsert_call(db: Session, v: Vessel, row: ProgrammeRow, now: datetime) -> bool:

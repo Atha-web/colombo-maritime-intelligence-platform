@@ -136,6 +136,13 @@ def _spend(n: int, now: datetime) -> None:
         row.quota_used = (row.quota_used or 0) + n
 
 
+def _parse_checked(payload: Any) -> list[PositionUpdate | StaticUpdate]:
+    updates = parse_vessels(payload)
+    if rows_of(payload) and not updates:
+        raise ValueError(f"MarineTraffic returned {len(rows_of(payload))} rows but none were readable; field names may differ")
+    return updates
+
+
 def poll_once(writer: FeedWriter, key: str, endpoint: str, timespan_min: int, max_pages: int = 1,
               idents: list[str] | None = None, budget_left: int = 1_000_000, now: datetime | None = None,
               fetcher=fetch) -> int:
@@ -147,7 +154,7 @@ def poll_once(writer: FeedWriter, key: str, endpoint: str, timespan_min: int, ma
         requests: list[str | None] = list(idents or [])[:max(0, budget_left)]
         for ident in requests:
             _spend(1, now)
-            for u in parse_vessels(fetcher(key, endpoint, timespan_min, None, ident)):
+            for u in _parse_checked(fetcher(key, endpoint, timespan_min, None, ident)):
                 writer.submit(u)
                 submitted += 1
     else:
@@ -155,7 +162,7 @@ def poll_once(writer: FeedWriter, key: str, endpoint: str, timespan_min: int, ma
         for _ in range(min(max_pages, max(0, budget_left))):
             _spend(1, now)
             payload = fetcher(key, endpoint, timespan_min, cursor, None)
-            for u in parse_vessels(payload):
+            for u in _parse_checked(payload):
                 writer.submit(u)
                 submitted += 1
             cursor = next_cursor(payload)
@@ -191,8 +198,9 @@ async def run(stop: asyncio.Event, writer: FeedWriter) -> None:
                 writer.note_error(f"HTTP {exc.code} from MarineTraffic", status="degraded")
                 log.warning("MarineTraffic HTTP %s", exc.code)
             except Exception as exc:  # noqa: BLE001 - keep polling; never log the URL (it contains the key)
-                writer.note_error(type(exc).__name__, status="degraded")
-                log.warning("MarineTraffic poll failed: %s", type(exc).__name__)
+                why = str(exc) if isinstance(exc, ValueError) else type(exc).__name__  # our own messages carry no URL or key
+                writer.note_error(why, status="degraded")
+                log.warning("MarineTraffic poll failed: %s", why)
         try:
             await asyncio.wait_for(stop.wait(), timeout=interval)
         except TimeoutError:

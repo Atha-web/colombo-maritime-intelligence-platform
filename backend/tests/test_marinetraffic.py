@@ -61,3 +61,10 @@ def test_budget_caps_the_pages_and_vessel_calls():
     calls.clear()
     mt.poll_once(writer, "k", "vessel", 60, idents=["9470959", "538003913", "9074729"], budget_left=2, now=T0, fetcher=fake)
     assert calls == [(None, "9470959"), (None, "538003913")]
+
+
+def test_unreadable_rows_raise_instead_of_looking_connected():
+    import pytest
+    writer = FeedWriter(mt.SOURCE, mt.KIND)
+    with pytest.raises(ValueError, match="none were readable"):
+        mt.poll_once(writer, "k", "custom-area", 60, now=T0, fetcher=lambda *a: {"DATA": [{"FOO": "bar"}]})

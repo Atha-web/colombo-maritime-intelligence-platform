@@ -136,10 +136,10 @@ def _kpler_sync() -> None:
         if res:
             log.info("Kpler calls: %d new=%d updated=%d awaiting=%d", res.calls, res.imported, res.updated, res.awaiting)
     except Exception as exc:  # noqa: BLE001 - keep polling; never log the URL or key
-        detail = f"HTTP {exc.code}" if hasattr(exc, "code") else type(exc).__name__
+        detail = f"HTTP {exc.code} from Kpler" if hasattr(exc, "code") else str(exc) if isinstance(exc, ValueError) else f"{type(exc).__name__} from Kpler"
         log.warning("Kpler sync failed: %s", detail)
         with session_scope() as db:
-            record_source(db, kpler.SOURCE, kpler.KIND, error=f"{detail} from Kpler", status="degraded")
+            record_source(db, kpler.SOURCE, kpler.KIND, error=detail, status="degraded")
 
 
 async def _kpler_loop(stop: asyncio.Event) -> None:

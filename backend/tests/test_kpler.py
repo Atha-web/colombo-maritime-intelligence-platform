@@ -90,3 +90,27 @@ def test_key_is_never_sent_to_another_host():
         kpler.fetch_page("secret", "https://evil.example.com/v1/logistics/containers/shipping/calls")
     with pytest.raises(ValueError):
         kpler.fetch_page("secret", "http://api.kpler.com/v1/x")
+
+
+def test_kpler_matches_by_imo_not_by_a_shared_name(db):
+    other = add_vessel(db, name="KNOWN ONE", imo="1111111", mmsi="636000111")   # same name, different ship
+    real = add_vessel(db, name="KNOWN ONE", imo="9074729", mmsi="636000321")
+    kpler.apply_calls(db, kpler.parse_calls(payload(names=("KNOWN ONE",))), now=T0)
+    assert db.scalar(select(PortCall)).vessel_id == real.id and other.id != real.id
+
+
+def test_unreadable_kpler_response_is_an_error_not_silence(db):
+    bad = {"data": [{"type": "call", "id": "X", "attributes": {}, "relationships": {}}], "links": {}}
+    with pytest.raises(ValueError, match="readable vessel"):
+        kpler.sync(db, key="k", unlocode="LKCMB", max_pages=1, monthly_budget=5, now=T0, fetch=lambda key, url: bad)
+
+
+def test_kpler_falls_back_to_mmsi_and_prefers_the_newest_record(db):
+    old = add_vessel(db, name="OLD FLAG", imo="9074729", mmsi="636000001")
+    new = add_vessel(db, name="NEW FLAG", imo="9074729", mmsi="636000002")
+    old.position_at = T0 - timedelta(days=30)
+    db.flush()
+    call = kpler.KCall(vessel="X", imo="9074729", mmsi=None, eta=T0, etd=None, terminal=None, berth=None, call_id=None)
+    assert kpler._match_vessel(db, call).id == new.id                    # two records share the IMO: the live one wins
+    call = kpler.KCall(vessel="X", imo="9999990", mmsi="636000001", eta=T0, etd=None, terminal=None, berth=None, call_id=None)
+    assert kpler._match_vessel(db, call).id == old.id                    # unknown IMO: the MMSI is still tried

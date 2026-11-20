@@ -94,3 +94,24 @@ def test_programme_with_date_group_rows():
     rows = slpa.parse_programme(html)
     assert [r.vessel for r in rows] == ["CMA CGM DA NANG", "SOL STRIDE"]
     assert rows[0].etb is not None and rows[1].eta is not None and rows[1].etb is None
+
+
+def test_shared_ship_name_is_ambiguous_unless_one_is_heading_to_sri_lanka(db):
+    from app.models import Vessel
+    a = Vessel(mmsi="636000001", name="TWIN", name_norm="TWIN", is_commercial=True, created_at=T0, updated_at=T0, position_at=T0)
+    b = Vessel(mmsi="636000002", name="TWIN", name_norm="TWIN", is_commercial=True, created_at=T0, updated_at=T0, position_at=T0)
+    db.add_all([a, b])
+    db.flush()
+    assert slpa._match_vessel(db, "TWIN") is None            # two ships, neither bound for Sri Lanka: wait for AIS
+    b.lk_port = "Colombo"
+    db.flush()
+    assert slpa._match_vessel(db, "TWIN").id == b.id         # exactly one is: that is the one
+
+
+def test_sri_lanka_ship_is_found_among_many_with_the_same_name(db):
+    from app.models import Vessel
+    for i in range(8):
+        db.add(Vessel(mmsi=f"63600010{i}", name="SEA STAR", name_norm="SEA STAR", is_commercial=True, created_at=T0, updated_at=T0,
+                      position_at=T0 + timedelta(hours=i), lk_port="Colombo" if i == 0 else None))   # the bound one is the oldest
+    db.flush()
+    assert slpa._match_vessel(db, "SEA STAR").mmsi == "636000100"

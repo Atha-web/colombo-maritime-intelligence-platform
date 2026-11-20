@@ -25,13 +25,14 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.classify import normalize_name
 from app.models import DataSource, PortCall, ScheduledCall, Vessel
 from app.services.ingest import record_source, utcnow
 from app.services.lifecycle import ACTIVE
+from app.services import slpa
 from app.services.slpa import SOURCE as SLPA_SOURCE
 from app.services.slpa import STALE_ROW
 
@@ -120,17 +121,13 @@ def parse_calls(payload: dict) -> list[KCall]:
 
 # ---------------------------------------------------------------- applying
 def _match_vessel(db: Session, k: KCall) -> Vessel | None:
-    conds = []
-    if k.imo:
-        conds.append(Vessel.imo == k.imo)
-    if k.mmsi:
-        conds.append(Vessel.mmsi == k.mmsi)
-    if k.vessel and not k.vessel.startswith("IMO "):
-        conds.append(Vessel.name_norm == k.vessel)
-    if not conds:
-        return None
-    return db.scalar(select(Vessel).where(or_(*conds), or_(Vessel.is_commercial.is_(True), Vessel.ship_type.is_(None)))
-                     .order_by(Vessel.position_at.desc().nulls_last()).limit(1))
+    """IMO, else MMSI, else name. A name is only a fallback when Kpler gave no number (names are not unique)."""
+    for col, value in ((Vessel.imo, k.imo), (Vessel.mmsi, k.mmsi)):
+        if value:
+            v = db.scalar(select(Vessel).where(col == value).order_by(Vessel.position_at.desc().nulls_last()).limit(1))
+            if v:
+                return v
+    return None if (k.imo or k.mmsi) else slpa._match_vessel(db, k.vessel)
 
 
 def _upsert_call(db: Session, v: Vessel, eta: datetime | None, terminal: str | None, berth: str | None,
@@ -205,9 +202,7 @@ def promote_scheduled(db: Session, now: datetime | None = None) -> int:
         if (s.eta or now) < now - STALE_ROW:
             db.delete(s)
             continue
-        v = db.scalar(select(Vessel).where(Vessel.name_norm == s.name_norm,
-                                           or_(Vessel.is_commercial.is_(True), Vessel.ship_type.is_(None)))
-                      .order_by(Vessel.position_at.desc().nulls_last()).limit(1))
+        v = slpa._match_vessel(db, s.name_norm)
         if v is None:
             continue
         _upsert_call(db, v, s.eta, None, s.berth_code, s.source_reference, now)
@@ -270,7 +265,10 @@ def sync(db: Session, *, key: str, unlocode: str, max_pages: int, monthly_budget
         _spend(db, 1, now)
         db.commit()   # keep the count even if the next step fails
         payload = fetch(key, url)
-        calls += parse_calls(payload)
+        page = parse_calls(payload)
+        if payload.get("data") and not page:
+            raise ValueError(f"Kpler returned {len(payload['data'])} calls but none had a readable vessel; field names may differ")
+        calls += page
         url = ((payload.get("links") or {}).get("next")) or None
         if not url or not payload.get("data"):
             break

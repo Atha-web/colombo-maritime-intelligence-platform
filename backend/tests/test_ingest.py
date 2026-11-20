@@ -146,3 +146,37 @@ def test_history_is_kept_only_near_the_history_area_or_for_colombo_bound_ships(d
     assert (vessels["636000042"], 52) in kept              # Colombo-bound: kept anywhere
     assert (vessels["636000041"], 7) in kept               # inside the history area: kept
     assert db.scalar(select(Vessel).where(Vessel.mmsi == "636000041")).lat == 6.9
+
+
+def test_failed_write_keeps_the_batch_for_the_next_flush(db, monkeypatch):
+    from app.providers.aisstream import SOURCE
+    from app.services.feed import FeedWriter
+    from app.services.ingest import Ingestor, PositionUpdate
+    w = FeedWriter(SOURCE, "ais_stream")
+    w.submit(PositionUpdate(mmsi="636000001", lat=6.9, lon=79.8, observed_at=T0, source=SOURCE))
+    w.reject("invalid_mmsi")
+    real = Ingestor.apply_positions
+    monkeypatch.setattr(Ingestor, "apply_positions", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("db locked")))
+    try:
+        w.flush()
+    except RuntimeError:
+        pass
+    assert len(w._positions) == 1 and w.rejected == 1 and w._reasons["invalid_mmsi"] == 1   # nothing was lost
+    monkeypatch.setattr(Ingestor, "apply_positions", real)
+    assert w.flush()[0] == 1                                                                # and the retry writes it
+
+
+def test_a_batch_that_keeps_failing_is_dropped_so_the_feed_is_not_stalled(db, monkeypatch):
+    from app.providers.aisstream import SOURCE
+    from app.services.feed import MAX_FLUSH_FAILURES, FeedWriter
+    from app.services.ingest import Ingestor, PositionUpdate
+    w = FeedWriter(SOURCE, "ais_stream")
+    w.submit(PositionUpdate(mmsi="636000001", lat=6.9, lon=79.8, observed_at=T0, source=SOURCE))
+    monkeypatch.setattr(Ingestor, "apply_positions", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("bad row")))
+    for _ in range(MAX_FLUSH_FAILURES - 1):
+        try:
+            w.flush()
+        except RuntimeError:
+            pass
+        assert len(w._positions) == 1                      # kept for a retry
+    assert w.flush() == (0, 0) and len(w._positions) == 0  # the last failure drops it; no exception, queue is free again
