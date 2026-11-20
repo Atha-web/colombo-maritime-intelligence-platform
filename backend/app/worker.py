@@ -35,6 +35,23 @@ def _ensure_sources() -> None:
             record_source(db, "SLPA schedule import", "port_schedule", status="not_configured")
 
 
+def _backfill_lk_port() -> None:
+    """Tag vessels stored before the lk_port column existed (cheap: only rows with a destination and no tag)."""
+    from sqlalchemy import select
+
+    from app.classify import parse_srilanka_destination
+    from app.models import Vessel
+
+    with session_scope() as db:
+        n = 0
+        for v in db.scalars(select(Vessel).where(Vessel.destination.like("%L%"), Vessel.lk_port.is_(None))):
+            port = parse_srilanka_destination(v.destination)
+            if port:
+                v.lk_port, n = port, n + 1
+        if n:
+            log.info("Tagged %d vessel(s) with a Sri Lankan destination", n)
+
+
 def _lifecycle_cycle() -> dict[str, int]:
     with session_scope() as db:
         promoted = slpa.promote_scheduled(db)   # SLPA-listed ships that AIS has now reported
@@ -129,6 +146,7 @@ async def _retrain_loop(stop: asyncio.Event) -> None:
 async def run_runtime(stop: asyncio.Event) -> None:
     s = get_settings()
     await asyncio.to_thread(_ensure_sources)
+    await asyncio.to_thread(_backfill_lk_port)
     tasks: list[asyncio.Task] = [asyncio.create_task(_lifecycle_loop(stop), name="lifecycle"),
                                         asyncio.create_task(_retrain_loop(stop), name="ml-retrain"),
                                         asyncio.create_task(_slpa_loop(stop), name="slpa")]

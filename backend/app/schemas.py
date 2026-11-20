@@ -37,6 +37,7 @@ class VesselBrief(BaseModel):
     category_label: str
     destination: str | None
     colombo_bound: bool
+    lk_port: str | None = None
 
 
 class Estimate(BaseModel):
@@ -140,6 +141,7 @@ class MapVessel(BaseModel):
     observed_at: datetime
     stale: bool
     colombo_bound: bool
+    lk_port: str | None = None
     call_status: str | None
 
 

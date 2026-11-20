@@ -30,6 +30,8 @@ class Vessel(Base):
     reported_eta: Mapped[datetime | None] = mapped_column(UTCDateTime)
     colombo_bound: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     colombo_bound_basis: Mapped[str | None] = mapped_column(String(120))
+    # Sri Lankan port named in the AIS destination (Colombo, Galle, ...). Wider than colombo_bound; used for map visibility.
+    lk_port: Mapped[str | None] = mapped_column(String(24), index=True)
 
     # Latest accepted position (denormalised for fast map queries).
     lat: Mapped[float | None] = mapped_column(Float)

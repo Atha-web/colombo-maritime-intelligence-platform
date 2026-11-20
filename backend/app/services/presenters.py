@@ -33,7 +33,7 @@ def position_out(v: Vessel, now: datetime) -> PositionOut | None:
 
 def vessel_brief(v: Vessel) -> VesselBrief:
     return VesselBrief(imo=v.imo, mmsi=v.mmsi, name=v.name, category=v.category, category_label=category_label(v.category),
-                       destination=v.destination, colombo_bound=v.colombo_bound)
+                       destination=v.destination, colombo_bound=v.colombo_bound, lk_port=v.lk_port)
 
 
 def vessel_summary(v: Vessel, now: datetime, call_status: str | None = None) -> VesselSummary:

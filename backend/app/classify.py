@@ -71,8 +71,48 @@ def parse_colombo_destination(destination: str | None) -> tuple[bool, str | None
     text = normalize_name(destination)
     if not text:
         return False, None
+
     segments = [s for s in _SEPARATORS.split(text) if s]
     final = segments[-1] if segments else text
     if _COLOMBO.search(final):
         return True, f'AIS destination text "{text}" (unverified)'
     return False, None
+
+
+# Sri Lankan ports as they appear in free-text AIS destinations (names or UN/LOCODE). Galle is mostly a waiting point
+# ("GALLE FOR ORDERS"), not a berth, but the ship is still heading for Sri Lankan waters.
+_SL_PORTS = {
+    "Colombo": r"COLOMBO",
+    "Galle": r"GALLE",
+    "Hambantota": r"HAMBANTOTA",
+    "Trincomalee": r"TRINCOMALEE|TRINCO",
+    "Kankesanthurai": r"KANKESANTHURAI|KANKESANTURAI",
+    "Jaffna": r"JAFFNA",
+}
+_SL_CODE = re.compile(r"(?<![A-Z])(?:LK|SL|CEY)\s?([A-Z]{3})(?![A-Z])")
+_SL_NAMED = {name: re.compile(r"(?<![A-Z])(?:" + pat + r")(?![A-Z])") for name, pat in _SL_PORTS.items()}
+_SL_CODES = {"CMB": "Colombo", "GAL": "Galle", "HBA": "Hambantota", "TRR": "Trincomalee", "KKS": "Kankesanthurai", "JAF": "Jaffna"}
+_SL_GENERIC = re.compile(r"(?<![A-Z])(SRI ?LANKA|CEYLON)(?![A-Z])")
+
+
+def parse_srilanka_destination(destination: str | None) -> str | None:
+    """Return the Sri Lankan port a free-text destination points at ('Colombo', 'Galle', ...), 'Sri Lanka' for a
+    country-only text, or None. Only the final leg counts: 'LKCMB > GHTEM' is a ship leaving Colombo."""
+    text = normalize_name(destination)
+    if not text:
+        return None
+    segments = [s for s in _SEPARATORS.split(text) if s]
+    final = segments[-1] if segments else text
+    m = _SL_CODE.search(final)
+    if m and m.group(1) in _SL_CODES:
+        return _SL_CODES[m.group(1)]
+    for name, rx in _SL_NAMED.items():
+        if name == "Colombo":
+            continue
+        if rx.search(final):
+            return name
+    if _COLOMBO.search(final):
+        return "Colombo"
+    if _SL_GENERIC.search(final):
+        return "Sri Lanka"
+    return None

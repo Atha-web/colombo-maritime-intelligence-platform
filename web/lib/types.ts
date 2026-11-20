@@ -24,6 +24,7 @@ export type VesselBrief = {
   category_label: string;
   destination: string | null;
   colombo_bound: boolean;
+  lk_port?: string | null;
 };
 
 export type VesselSummary = VesselBrief & { position: Position | null; call_status: string | null };
@@ -130,6 +131,7 @@ export type MapVessel = {
   observed_at: string;
   stale: boolean;
   colombo_bound: boolean;
+  lk_port?: string | null;
   call_status: string | null;
 };
 

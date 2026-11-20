@@ -89,7 +89,7 @@ export function SearchBox({ autoFocus = false }: { autoFocus?: boolean }) {
               <div className="muted small">
                 {v.category_label} · {v.imo ? `IMO ${v.imo} · ` : ""}MMSI {v.mmsi}
                 {v.position ? ` · seen ${fmtAge(v.position.age_minutes)}${v.position.stale ? " (stale)" : ""}` : " · no position yet"}
-                {" · "}<StatusBadge status={v.call_status} label={v.call_status ?? (v.colombo_bound ? "Colombo-bound" : "Not calling Colombo")} />
+                {" · "}<StatusBadge status={v.call_status} label={v.call_status ?? (v.colombo_bound ? "Colombo-bound" : v.lk_port ? `Bound for ${v.lk_port}` : "Not calling Colombo")} />
               </div>
             </li>
           ))}

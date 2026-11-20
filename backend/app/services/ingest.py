@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.classify import classify_ship_type, is_valid_mmsi, normalize_name, parse_colombo_destination
+from app.classify import classify_ship_type, is_valid_mmsi, normalize_name, parse_colombo_destination, parse_srilanka_destination
 from app.config import get_settings
 from app.models import DataSource, Position, Vessel
 
@@ -183,6 +183,7 @@ class Ingestor:
             if u.destination is not None:
                 vessel.destination = normalize_name(u.destination)[:64] or None
                 bound, basis = parse_colombo_destination(vessel.destination)
+                vessel.lk_port = parse_srilanka_destination(vessel.destination)
                 # A schedule-derived binding is stronger evidence than AIS text; keep it.
                 if not (vessel.colombo_bound and (vessel.colombo_bound_basis or "").startswith("Port schedule")):
                     vessel.colombo_bound, vessel.colombo_bound_basis = bound, basis

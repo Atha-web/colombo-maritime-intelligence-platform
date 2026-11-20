@@ -39,7 +39,7 @@ def map_vessel_filter() -> list:
 def map_recency_filter(now: datetime):
     """Recent ships, plus Colombo-bound ships last seen up to GAP_MAX_AGE ago."""
     return or_(Vessel.position_at >= now - MAP_MAX_AGE,
-               and_(Vessel.colombo_bound.is_(True), Vessel.position_at >= now - GAP_MAX_AGE))
+               and_(or_(Vessel.colombo_bound.is_(True), Vessel.lk_port.is_not(None)), Vessel.position_at >= now - GAP_MAX_AGE))
 
 
 def public_call_filter() -> list:

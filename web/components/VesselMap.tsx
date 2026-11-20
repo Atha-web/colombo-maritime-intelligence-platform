@@ -136,7 +136,7 @@ export default function VesselMap({ vessels, selected, onSelect, track, height =
                 <strong>{v.name}</strong><br />
                 {v.imo ? `IMO ${v.imo}` : `MMSI ${v.mmsi}`}<br />
                 {fmtNum(v.sog, 1, " kn")} · course {fmtNum(v.cog, 0, "°")}<br />
-                Destination: {v.destination || "not reported"}<br />
+                Destination: {v.destination || "not reported"}{v.lk_port && !v.colombo_bound ? ` (Sri Lanka: ${v.lk_port})` : ""}<br />
                 <span className="muted">{v.stale ? "STALE · " : ""}seen {fmtAge((Date.now() - new Date(v.observed_at).getTime()) / 60000)}</span><br />
                 <Link href={`/vessel/${v.imo ?? v.mmsi}`}>Open vessel page</Link>
               </Popup>

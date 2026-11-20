@@ -17,7 +17,7 @@ function asMapVessel(v: VesselDetail): MapVessel | null {
   if (!p) return null;
   return {
     imo: v.imo, mmsi: v.mmsi, name: v.name, category: v.category, lat: p.lat, lon: p.lon, sog: p.sog, cog: p.cog, heading: p.heading,
-    destination: v.destination, observed_at: p.observed_at, stale: p.stale, colombo_bound: v.colombo_bound,
+    destination: v.destination, observed_at: p.observed_at, stale: p.stale, colombo_bound: v.colombo_bound, lk_port: v.lk_port,
     call_status: v.port_call && !["departed", "cancelled"].includes(v.port_call.status) ? v.port_call.status : null,
   };
 }
@@ -103,6 +103,7 @@ export default function VesselPage() {
           <h3 style={{ marginTop: 16 }}>Voyage <LabelChip label="AIS REPORTED" /></h3>
           <dl className="facts">
             <dt>Destination</dt><dd>{v.destination ?? "not reported"} <span className="muted small">(free text, unverified)</span></dd>
+            <dt>Sri Lanka port</dt><dd>{v.lk_port ?? "none in destination"}{v.lk_port && !v.colombo_bound ? <span className="muted small"> — not Colombo, so no Colombo estimate is shown</span> : null}</dd>
             <dt>Colombo-bound</dt><dd>{v.colombo_bound ? "Yes" : "No"}{v.colombo_bound_basis ? <span className="muted small"> — {v.colombo_bound_basis}</span> : null}</dd>
             <dt>Reported ETA</dt><dd>{v.reported_eta ? `${fmtTime(v.reported_eta)} (${fmtRelative(v.reported_eta)})` : "not reported"}</dd>
           </dl>

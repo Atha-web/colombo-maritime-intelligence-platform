@@ -80,3 +80,17 @@ def test_colombo_destination_detection(text, bound):
     assert (basis is not None) is bound
     if bound:
         assert "unverified" in basis
+
+
+import pytest  # noqa: E402
+
+from app.classify import parse_srilanka_destination  # noqa: E402
+
+
+@pytest.mark.parametrize("text,port", [
+    ("NLRTM>LKCMB", "Colombo"), ("LK CMB", "Colombo"), ("LKGAL", "Galle"), ("GALLE FOR ORDERS", "Galle"),
+    ("SINGAPORE>HAMBANTOTA", "Hambantota"), ("LKHBA", "Hambantota"), ("SRI LANKA", "Sri Lanka"),
+    ("LKCMB > GHTEM", None), ("ALKMAAR", None), ("COLUMBIA RIVER", None), ("GALLEON", None), (None, None),
+])
+def test_parse_srilanka_destination(text, port):
+    assert parse_srilanka_destination(text) == port

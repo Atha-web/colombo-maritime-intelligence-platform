@@ -45,11 +45,11 @@ def build_map_snapshot() -> dict:
     with SessionLocal() as db:
         rows = db.scalars(select(Vessel).where(*map_vessel_filter(), Vessel.position_at.is_not(None),
                                                map_recency_filter(now))
-                          .order_by(Vessel.colombo_bound.desc(), Vessel.position_at.desc()).limit(2000)).all()
+                          .order_by(Vessel.colombo_bound.desc(), Vessel.lk_port.is_not(None).desc(), Vessel.position_at.desc()).limit(2000)).all()
         calls = active_call_status(db, [v.id for v in rows])
         vessels = [MapVessel(imo=v.imo, mmsi=v.mmsi, name=v.name, category=v.category, lat=v.lat, lon=v.lon, sog=v.sog,
                              cog=v.cog, heading=v.heading, destination=v.destination, observed_at=v.position_at,
-                             stale=is_stale(v.position_at, now), colombo_bound=v.colombo_bound,
+                             stale=is_stale(v.position_at, now), colombo_bound=v.colombo_bound, lk_port=v.lk_port,
                              call_status=calls.get(v.id)) for v in rows]
     return MapResponse(generated_at=now, count=len(vessels), vessels=vessels).model_dump(mode="json")
 
