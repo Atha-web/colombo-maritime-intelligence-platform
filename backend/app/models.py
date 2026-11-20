@@ -166,3 +166,25 @@ class DataSource(Base):
     quota_period: Mapped[str | None] = mapped_column(String(7))  # 'YYYY-MM' the quota_used counter belongs to
     quota_used: Mapped[int | None] = mapped_column(Integer)      # API calls spent this period (metered providers)
     updated_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class ScheduledCall(Base):
+    """A ship on the SLPA berthing programme that AIS has not reported yet.
+
+    Shown as "awaiting AIS" so scheduled traffic is visible even where AIS coverage is missing. As soon as a vessel with
+    the same name is seen on AIS it is promoted to a normal PortCall (see app/services/slpa.py: promote_scheduled).
+    """
+
+    __tablename__ = "scheduled_calls"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    vessel_name: Mapped[str] = mapped_column(String(120))
+    name_norm: Mapped[str] = mapped_column(String(120), unique=True, index=True)
+    eta: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    etb: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    berth_code: Mapped[str | None] = mapped_column(String(60))
+    service: Mapped[str | None] = mapped_column(String(80))
+    source: Mapped[str] = mapped_column(String(60))
+    source_reference: Mapped[str | None] = mapped_column(String(160))
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime)
+

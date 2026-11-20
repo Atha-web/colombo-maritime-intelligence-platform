@@ -37,7 +37,9 @@ def _ensure_sources() -> None:
 
 def _lifecycle_cycle() -> dict[str, int]:
     with session_scope() as db:
-        return lifecycle.run_cycle(db)
+        promoted = slpa.promote_scheduled(db)   # SLPA-listed ships that AIS has now reported
+        result = lifecycle.run_cycle(db)
+        return {**result, "promoted": promoted}
 
 
 def _prune() -> int:

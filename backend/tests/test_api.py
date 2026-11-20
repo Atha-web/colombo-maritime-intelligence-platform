@@ -224,3 +224,14 @@ def test_map_keeps_colombo_bound_ships_through_a_coverage_gap(client, db, ingest
     mmsis = {v["mmsi"] for v in client.get("/api/v1/port/colombo/map").json()["vessels"]}
     assert "636000051" in mmsis and "636000052" not in mmsis      # bound ship kept; other ship aged out
     assert GAP_MAX_AGE.days == 10
+
+
+def test_scheduled_endpoint(client, db):
+    from app.services.slpa import apply_programme, parse_programme
+
+    from .test_slpa import CSV
+    from .conftest import T0
+    apply_programme(db, parse_programme(CSV), now=T0)
+    db.commit()
+    body = client.get("/api/v1/port/colombo/scheduled").json()
+    assert body["count"] == 2 and body["ships"][0]["status"] == "awaiting_ais" and {"as_of", "sources"} <= body.keys()

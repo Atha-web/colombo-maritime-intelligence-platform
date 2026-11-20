@@ -221,3 +221,16 @@ export type Analytics = Envelope & {
   accuracy: Accuracy;
   limitations: string;
 };
+
+export type ScheduledShip = {
+  name: string;
+  eta: string | null;
+  scheduled_berth: string | null;
+  berth_code: string | null;
+  service: string | null;
+  reference: string | null;
+  source: string;
+  status: "awaiting_ais";
+  label: string;
+};
+export type ScheduledResponse = Envelope & { count: number; ships: ScheduledShip[]; note: string };

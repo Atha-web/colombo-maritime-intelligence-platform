@@ -29,7 +29,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.classify import normalize_name
-from app.models import PortCall, Vessel
+from app.models import PortCall, ScheduledCall, Vessel
 from app.services.ingest import record_source, utcnow
 from app.services.lifecycle import ACTIVE
 
@@ -62,6 +62,7 @@ class SyncResult:
     imported: int = 0
     updated: int = 0
     unmatched: list[str] = field(default_factory=list)
+    awaiting: int = 0
     skipped: int = 0
 
 
@@ -144,42 +145,84 @@ def parse_programme(text: str) -> list[ProgrammeRow]:
 
 
 # ---------------------------------------------------------------- applying
+def _match_vessel(db: Session, name: str) -> Vessel | None:
+    return db.scalar(select(Vessel).where(Vessel.name_norm == name, or_(Vessel.is_commercial.is_(True), Vessel.ship_type.is_(None)))
+                     .order_by(Vessel.position_at.desc().nulls_last()).limit(1))
+
+
+def _upsert_call(db: Session, v: Vessel, row: ProgrammeRow, now: datetime) -> bool:
+    """Create or refresh the open Colombo call for a matched vessel. Returns True if a new call was opened."""
+    v.colombo_bound, v.colombo_bound_basis = True, f"Port schedule: {SOURCE}"
+    call = db.scalar(select(PortCall).where(PortCall.vessel_id == v.id, PortCall.status.in_(ACTIVE)))
+    is_new = call is None
+    if call is None:
+        call = PortCall(vessel_id=v.id, status="expected", opened_at=now, updated_at=now)
+        db.add(call)
+    call.official, call.source, call.source_reference = True, SOURCE, row.ref
+    if row.eta:
+        call.eta_reported = row.eta
+    if row.etb and call.berth_time_actual is None:
+        call.berth_time_scheduled = row.etb
+    call.berth_code = row.berth or call.berth_code
+    call.updated_at = now
+    db.flush()
+    return is_new
+
+
 def apply_programme(db: Session, rows: list[ProgrammeRow], now: datetime | None = None) -> SyncResult:
+    """Matched ships become port calls; unmatched ones are kept as schedule-only "awaiting AIS" entries."""
     now = now or utcnow()
     res = SyncResult(rows=len(rows))
     seen: set[int] = set()
+    pending: dict[str, ProgrammeRow] = {}
     for row in rows:
         when = row.etb or row.eta
         if when is None or when < now - STALE_ROW:
             res.skipped += 1
             continue
-        v = db.scalar(select(Vessel).where(Vessel.name_norm == row.vessel,
-                                           or_(Vessel.is_commercial.is_(True), Vessel.ship_type.is_(None)))
-                      .order_by(Vessel.position_at.desc().nulls_last()).limit(1))
+        v = _match_vessel(db, row.vessel)
         if v is None:
             res.unmatched.append(row.vessel)
+            pending.setdefault(row.vessel, row)      # the first (soonest) row for a name wins
             continue
         if v.id in seen:  # a vessel can appear twice (e.g. two calls); the first (soonest) row wins this sync
             res.skipped += 1
             continue
         seen.add(v.id)
-        v.colombo_bound, v.colombo_bound_basis = True, f"Port schedule: {SOURCE}"
-        call = db.scalar(select(PortCall).where(PortCall.vessel_id == v.id, PortCall.status.in_(ACTIVE)))
-        if call is None:
-            call = PortCall(vessel_id=v.id, status="expected", opened_at=now, updated_at=now)
-            db.add(call)
+        if _upsert_call(db, v, row, now):
             res.imported += 1
         else:
             res.updated += 1
-        call.official, call.source, call.source_reference = True, SOURCE, row.ref
-        if row.eta:
-            call.eta_reported = row.eta
-        if row.etb and call.berth_time_actual is None:
-            call.berth_time_scheduled = row.etb
-        call.berth_code = row.berth or call.berth_code
-        call.updated_at = now
-        db.flush()
+    # The programme is the source of truth for the awaiting list: add new names, refresh known ones, drop the rest.
+    existing = {s.name_norm: s for s in db.scalars(select(ScheduledCall))}
+    for name, row in pending.items():
+        s = existing.pop(name, None) or ScheduledCall(name_norm=name, vessel_name=name, source=SOURCE, updated_at=now)
+        s.eta, s.etb, s.berth_code, s.service, s.source_reference, s.updated_at = row.eta, row.etb, row.berth, row.service, row.ref, now
+        db.add(s)
+    for stale in existing.values():
+        db.delete(stale)
+    res.awaiting = len(pending)
+    db.flush()
     return res
+
+
+def promote_scheduled(db: Session, now: datetime | None = None) -> int:
+    """Turn awaiting entries into tracked calls once AIS has reported a vessel with the same name. Cheap; runs every cycle."""
+    now = now or utcnow()
+    promoted = 0
+    for s in list(db.scalars(select(ScheduledCall))):
+        if (s.etb or s.eta or now) < now - STALE_ROW:
+            db.delete(s)
+            continue
+        v = _match_vessel(db, s.name_norm)
+        if v is None:
+            continue
+        _upsert_call(db, v, ProgrammeRow(vessel=s.name_norm, eta=s.eta, etb=s.etb, berth=s.berth_code, ref=s.source_reference,
+                                         service=s.service), now)
+        db.delete(s)
+        promoted += 1
+    db.flush()
+    return promoted
 
 
 # ---------------------------------------------------------------- acquiring the programme
@@ -221,8 +264,9 @@ def sync(db: Session, *, watch_dir: str = "", url: str = "", agent: str = "", no
     if text is None:
         return None
     result = apply_programme(db, parse_programme(text), now=now)
-    record_source(db, SOURCE, "port_schedule", ok=result.imported + result.updated,
-                  rejected=len(result.unmatched), now=now, status="connected")
+    # Awaiting-AIS ships are valid schedule entries, not rejections.
+    record_source(db, SOURCE, "port_schedule", ok=result.imported + result.updated + result.awaiting,
+                  rejected=0, now=now, status="connected")
     if result.unmatched:
         log.info("SLPA programme: %d vessel(s) not on AIS yet: %s", len(result.unmatched), ", ".join(result.unmatched[:10]))
     return result

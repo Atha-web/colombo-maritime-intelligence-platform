@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.deps import public_call_filter, public_vessel_filter
-from app.models import DataSource, PortCall, Vessel
+from app.models import DataSource, PortCall, ScheduledCall, Vessel
 from app.routers.port import FAR_FUTURE, _load_calls, accuracy
 from app.services.durations import MIN_SAMPLES
 from app.services.ingest import utcnow
@@ -101,3 +101,16 @@ def analytics(days: int = 7, db: Session = Depends(get_db)) -> dict:
             "accuracy": accuracy(db),
             "limitations": f"A median is shown only with at least {MIN_SAMPLES} samples. Times are inferred from AIS and approximate "
                            "geofences, so these figures measure consistency, not official port performance."}
+
+
+@router.get("/scheduled", summary="Ships on the SLPA programme that AIS has not reported yet")
+def scheduled(db: Session = Depends(get_db)) -> dict:
+    now = utcnow()
+    rows = db.scalars(select(ScheduledCall)).all()
+    rows = sorted(rows, key=lambda s: s.etb or s.eta or FAR_FUTURE)
+    return {**envelope(db, now), "count": len(rows),
+            "ships": [{"name": s.vessel_name, "eta": s.eta, "scheduled_berth": s.etb, "berth_code": s.berth_code,
+                       "service": s.service, "reference": s.source_reference, "source": s.source,
+                       "status": "awaiting_ais", "label": "OFFICIAL PORT DATA"} for s in rows],
+            "note": "These ships are on the SLPA berthing programme but no AIS position has been received for them yet. "
+                    "They move to the normal tracking views automatically once AIS reports them."}

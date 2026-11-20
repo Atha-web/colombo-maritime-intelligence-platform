@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 
 from sqlalchemy import select
 
@@ -54,3 +56,29 @@ def test_robots_block_is_honoured(monkeypatch, db):
     monkeypatch.setattr(slpa, "_robots_allows", lambda url, agent: False)
     with pytest.raises(slpa.RobotsDisallowed):
         slpa.fetch_programme("https://www.slpa.lk/berthing-programme/", "MyBot/1.0")
+
+
+def test_unmatched_ships_become_awaiting_ais_then_are_promoted_when_seen(db, ingestor):
+    from app.models import ScheduledCall
+    from app.services.slpa import promote_scheduled
+    res = apply_programme(db, parse_programme(CSV), now=T0)            # TEST CARRIER and NOT SEEN YET: neither is on AIS yet
+    db.commit()
+    assert res.awaiting == 2 and db.scalar(select(PortCall)) is None
+    assert {s.name_norm for s in db.scalars(select(ScheduledCall))} == {"TEST CARRIER", "NOT SEEN YET"}
+    make_vessel(db, ingestor, destination="SINGAPORE")                  # AIS now reports TEST CARRIER
+    assert promote_scheduled(db, now=T0) == 1
+    db.commit()
+    call = db.scalar(select(PortCall))
+    assert call.official and call.berth_code == "3MS" and call.berth_time_scheduled is not None
+    assert {s.name_norm for s in db.scalars(select(ScheduledCall))} == {"NOT SEEN YET"}   # only the still-unseen one remains
+
+
+def test_reimport_replaces_the_awaiting_list(db):
+    from app.models import ScheduledCall
+    apply_programme(db, parse_programme(CSV), now=T0)
+    db.commit()
+    newer = CSV.replace("TEST CARRIER", "ANOTHER SHIP").replace("NOT SEEN YET", "ANOTHER UNSEEN")
+    apply_programme(db, parse_programme(newer), now=T0 + timedelta(hours=1))
+    db.commit()
+    assert {s.name_norm for s in db.scalars(select(ScheduledCall))} == {"ANOTHER SHIP", "ANOTHER UNSEEN"}   # old names dropped
+

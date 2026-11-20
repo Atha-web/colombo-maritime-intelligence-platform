@@ -29,6 +29,7 @@ export default function Dashboard() {
   const summary = usePolling((s) => api.summary(s), 20000);
   const calls = usePolling((s) => FETCHERS[tab](s), 20000, [tab]);
   const next = usePolling((s) => api.arrivals(s), 20000);
+  const awaiting = usePolling((s) => api.scheduled(s), 60000);
   const live = useLiveVessels();
   const s = summary.data;
   const ageSeconds = s?.latest_position_at ? Math.max(0, (Date.now() - new Date(s.latest_position_at).getTime()) / 1000) : null;
@@ -90,6 +91,11 @@ export default function Dashboard() {
                 </li>
               ))}
             </ul>
+          )}
+          {(awaiting.data?.count ?? 0) > 0 && (
+            <p className="small" style={{ marginTop: 12 }}>
+              <a href="/schedule">{awaiting.data!.count} more on the SLPA schedule, awaiting AIS →</a>
+            </p>
           )}
         </section>
       </div>
