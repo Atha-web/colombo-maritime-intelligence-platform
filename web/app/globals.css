@@ -88,8 +88,7 @@ main { max-width: 1320px; margin: 0 auto; padding: 22px 20px 12px; }
 .stack { display: grid; gap: 16px; }
 
 /* ---------- Hero ---------- */
-.hero { background: linear-gradient(135deg, var(--brand) 0%, var(--brand-2) 60%, var(--accent) 130%); color: #fff; border-radius: 20px; padding: 28px 28px 30px; display: grid; gap: 14px; box-shadow: var(--shadow); position: relative; overflow: hidden; }
-.hero::after { content: ""; position: absolute; right: -60px; top: -60px; width: 260px; height: 260px; border-radius: 50%; background: rgba(255, 255, 255, 0.07); }
+.hero { background: radial-gradient(circle 150px at calc(100% - 30px) 30px, rgba(255, 255, 255, 0.08) 99%, transparent 100%), linear-gradient(135deg, var(--brand) 0%, var(--brand-2) 60%, var(--accent) 130%); color: #fff; border-radius: 20px; padding: 28px 28px 30px; display: grid; gap: 14px; box-shadow: var(--shadow); position: relative; z-index: 5; }
 .hero h1 { font-size: 1.9rem; color: #fff; max-width: 22ch; position: relative; z-index: 1; }
 .hero p { color: #d6e7f3; max-width: 60ch; position: relative; z-index: 1; }
 .hero .search { position: relative; z-index: 2; }
