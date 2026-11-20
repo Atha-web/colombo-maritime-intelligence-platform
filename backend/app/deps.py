@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.classify import is_valid_imo, is_valid_mmsi, normalize_name
@@ -16,6 +16,9 @@ from app.services.ingest import utcnow
 from app.services.lifecycle import ACTIVE
 
 MAP_MAX_AGE = timedelta(hours=6)
+# Free AIS feeds have no coverage over much of the Indian Ocean, so a Colombo-bound ship can go quiet for days mid-voyage.
+# Such ships stay on the map (faded, at their last known position) for this long.
+GAP_MAX_AGE = timedelta(days=10)
 
 
 def public_vessel_filter() -> list:
@@ -31,6 +34,12 @@ def map_vessel_filter() -> list:
     every new contact. Ships already classified as non-commercial stay hidden.
     """
     return [or_(Vessel.is_commercial.is_(True), Vessel.ship_type.is_(None))]
+
+
+def map_recency_filter(now: datetime):
+    """Recent ships, plus Colombo-bound ships last seen up to GAP_MAX_AGE ago."""
+    return or_(Vessel.position_at >= now - MAP_MAX_AGE,
+               and_(Vessel.colombo_bound.is_(True), Vessel.position_at >= now - GAP_MAX_AGE))
 
 
 def public_call_filter() -> list:

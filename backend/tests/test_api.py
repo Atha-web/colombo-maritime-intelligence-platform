@@ -203,3 +203,24 @@ def test_search_finds_unclassified_ships_and_explains_empty_results(client, db, 
     assert hit["count"] == 1 and hit["results"][0]["mmsi"] == "636000011"
     miss = client.get("/api/v1/search?q=zzzz").json()
     assert miss["count"] == 0 and "seen 1 vessel" in miss["note"] and "IMO or MMSI" in miss["note"]
+
+
+def test_map_keeps_colombo_bound_ships_through_a_coverage_gap(client, db, ingestor):
+    from datetime import timedelta
+
+    from app.deps import GAP_MAX_AGE
+    from app.services.ingest import StaticUpdate, utcnow
+
+    from .conftest import move
+    now = utcnow()
+    for mmsi, dest in (("636000051", "COLOMBO"), ("636000052", "SINGAPORE")):
+        ingestor.apply_static(db, [StaticUpdate(mmsi=mmsi, source="t", name="V" + mmsi, ship_type=70, destination=dest)], now=now)
+    db.commit()
+    seen = now - timedelta(days=3)
+    for mmsi in ("636000051", "636000052"):
+        move(db, ingestor, mmsi, -20.0, 60.0, seen)
+    from app.routers import port
+    port.map_cache._value = None                                   # bypass the 5 s snapshot cache
+    mmsis = {v["mmsi"] for v in client.get("/api/v1/port/colombo/map").json()["vessels"]}
+    assert "636000051" in mmsis and "636000052" not in mmsis      # bound ship kept; other ship aged out
+    assert GAP_MAX_AGE.days == 10

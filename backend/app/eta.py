@@ -15,6 +15,8 @@ from app.geo import route_distance_nm
 METHOD = "route-aware-distance-speed-v1"
 MIN_USABLE_SPEED_KN = 3.0
 MAX_POSITION_AGE_H = 12.0
+GAP_MIN_DIST_NM = 300.0    # beyond this, a silent ship is assumed to be out of AIS coverage, not lost
+GAP_MAX_AGE_H = 240.0     # ...for up to ten days
 APPROACH_SLOW_NM = 12.0   # last miles are steamed slower (pilotage / traffic)
 APPROACH_SPEED_KN = 10.0
 
@@ -52,7 +54,8 @@ def predict_eta(lat: float, lon: float, sog: float | None, position_at: datetime
     age_h = (now - position_at).total_seconds() / 3600
     base = EtaResult(available=False, generated_at=now, position_at=position_at,
                      stale=age_h * 60 > stale_after_minutes)
-    if age_h > MAX_POSITION_AGE_H:
+    far = route_distance_nm(lat, lon) >= GAP_MIN_DIST_NM
+    if age_h > (GAP_MAX_AGE_H if far else MAX_POSITION_AGE_H):
         base.reason = "The latest position is too old to estimate an arrival time."
         return base
 
@@ -76,6 +79,9 @@ def predict_eta(lat: float, lon: float, sog: float | None, position_at: datetime
     est = position_at + timedelta(hours=hours)
     lo = position_at + timedelta(hours=hours * (1 - band))
     hi = position_at + timedelta(hours=hours * (1 + band) + 0.5)
+    if position_at + timedelta(hours=hours * (1 + band) + 48) < now:
+        base.reason = "The vessel should have arrived by now but no recent position has been received."
+        return base
     # An ETA in the past while the vessel is still not in port means the data is behind; show "now".
     est, lo, hi = (max(x, now) for x in (est, lo, hi))
 
@@ -85,5 +91,7 @@ def predict_eta(lat: float, lon: float, sog: float | None, position_at: datetime
         confidence = "low"
     else:
         confidence = "medium"
+    if age_h > MAX_POSITION_AGE_H:
+        confidence = "low"  # extrapolated across a coverage gap from the last known position
     base.available, base.eta, base.lower, base.upper, base.confidence = True, est, lo, hi, confidence
     return base

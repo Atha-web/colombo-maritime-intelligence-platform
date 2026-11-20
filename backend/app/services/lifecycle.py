@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from app import eta as eta_model
 from app.config import get_settings
-from app.geo import HARBOUR_POLYGON, point_in_polygon, zone_of
+from app.geo import HARBOUR_POLYGON, point_in_polygon, route_distance_nm, zone_of
 from app.models import PortCall, PortEvent, Position, Prediction, Vessel
 from app.services.eta_service import eta_for_vessel
 from app.services.durations import Duration, expected_stay, PILOTAGE_HOURS, expected_wait, observed_schedule_delay
@@ -34,6 +34,7 @@ ANCHOR_SOG_KN = 1.5      # anchored vessels swing/drift
 BERTH_SOG_KN = 0.8
 REOPEN_GUARD = timedelta(hours=72)
 LOST_CONTACT = timedelta(hours=72)
+GAP_LOST_CONTACT = timedelta(days=10)  # ships last seen >300 nm out are assumed to be crossing a coverage gap
 DEPARTING_LOST = timedelta(hours=6)
 SNAPSHOT_DELTA = timedelta(minutes=15)
 
@@ -92,9 +93,10 @@ def _advance(db: Session, v: Vessel, call: PortCall, now: datetime, dwell: timed
 
     # Contact loss.
     age = now - obs
-    if status in ("expected", "approaching") and age > LOST_CONTACT:
+    limit = GAP_LOST_CONTACT if route_distance_nm(v.lat, v.lon) >= 300 else LOST_CONTACT
+    if status in ("expected", "approaching") and age > limit:
         _close(call, "cancelled", now)
-        _add_event(call, "lost_contact", now, now, detail="No position received for 72 hours")
+        _add_event(call, "lost_contact", now, now, detail="No position received for an extended period")
         return
     if status == "departing" and age > DEPARTING_LOST:
         _close(call, "departed", now)

@@ -127,10 +127,21 @@ def test_stale_colombo_destination_does_not_reopen_a_finished_call(db, ingestor)
     assert db.scalars(select(PortCall)).all().__len__() == 1
 
 
-def test_contact_loss_cancels_stale_expected_call(db, ingestor):
+def test_contact_loss_cancels_stale_expected_call_near_the_port(db, ingestor):
     make_vessel(db, ingestor)
-    step(db, ingestor, 0, FAR, 14)
+    step(db, ingestor, 0, (8.5, 79.6), 14)                  # ~100 nm out: silence is suspicious
     lifecycle.run_cycle(db, now=T0 + timedelta(hours=80))
+    db.commit()
+    assert call(db).status == "cancelled"
+
+
+def test_far_ship_in_a_coverage_gap_is_not_cancelled_until_ten_days(db, ingestor):
+    make_vessel(db, ingestor)
+    step(db, ingestor, 0, FAR, 14)                          # ~600 nm out
+    lifecycle.run_cycle(db, now=T0 + timedelta(hours=80))
+    db.commit()
+    assert call(db).status == "expected"
+    lifecycle.run_cycle(db, now=T0 + timedelta(days=11))
     db.commit()
     assert call(db).status == "cancelled"
 
