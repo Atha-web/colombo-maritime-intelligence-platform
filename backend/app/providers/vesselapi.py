@@ -36,7 +36,7 @@ def parse_bbox(text: str) -> tuple[float, float, float, float]:
     try:
         lon_l, lat_b, lon_r, lat_t = (float(x) for x in text.split(","))
     except ValueError as exc:
-        raise ValueError("VESSELAPI_BBOX must be 'lonLeft,latBottom,lonRight,latTop'") from exc
+        raise ValueError("VESSELAPI_BBOX is empty or invalid; it must be 'lonLeft,latBottom,lonRight,latTop'") from exc
     if not (lon_l < lon_r and lat_b < lat_t):
         raise ValueError("VESSELAPI_BBOX must have lonLeft < lonRight and latBottom < latTop")
     if (lon_r - lon_l) + (lat_t - lat_b) > MAX_SPAN_DEG:

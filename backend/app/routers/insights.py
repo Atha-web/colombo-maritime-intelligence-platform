@@ -111,6 +111,9 @@ def scheduled(db: Session = Depends(get_db)) -> dict:
     return {**envelope(db, now), "count": len(rows),
             "ships": [{"name": s.vessel_name, "eta": s.eta, "scheduled_berth": s.etb, "berth_code": s.berth_code,
                        "service": s.service, "reference": s.source_reference, "source": s.source,
-                       "status": "awaiting_ais", "label": "OFFICIAL PORT DATA"} for s in rows],
-            "note": "These ships are on the SLPA berthing programme but no AIS position has been received for them yet. "
-                    "They move to the normal tracking views automatically once AIS reports them."}
+                       "status": "awaiting_ais",
+                       "label": "OFFICIAL PORT DATA" if s.source == "SLPA Berthing Programme" else "PROVIDER ESTIMATE"}
+                      for s in rows],
+            "note": "These ships are on the SLPA berthing programme (or a scheduling provider's list, labelled PROVIDER "
+                    "ESTIMATE) but no AIS position has been received for them yet. They move to the normal tracking "
+                    "views automatically once AIS reports them."}

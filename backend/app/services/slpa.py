@@ -208,13 +208,17 @@ def apply_programme(db: Session, rows: list[ProgrammeRow], now: datetime | None 
         else:
             res.updated += 1
     # The programme is the source of truth for the awaiting list: add new names, refresh known ones, drop the rest.
+    # The official programme wins: it takes over an entry another source (Kpler) created for the same ship, and it only
+    # removes entries it created itself.
     existing = {s.name_norm: s for s in db.scalars(select(ScheduledCall))}
     for name, row in pending.items():
         s = existing.pop(name, None) or ScheduledCall(name_norm=name, vessel_name=name, source=SOURCE, updated_at=now)
+        s.source = SOURCE
         s.eta, s.etb, s.berth_code, s.service, s.source_reference, s.updated_at = row.eta, row.etb, row.berth, row.service, row.ref, now
         db.add(s)
     for stale in existing.values():
-        db.delete(stale)
+        if stale.source == SOURCE:
+            db.delete(stale)
     res.awaiting = len(pending)
     db.flush()
     return res
@@ -224,7 +228,7 @@ def promote_scheduled(db: Session, now: datetime | None = None) -> int:
     """Turn awaiting entries into tracked calls once AIS has reported a vessel with the same name. Cheap; runs every cycle."""
     now = now or utcnow()
     promoted = 0
-    for s in list(db.scalars(select(ScheduledCall))):
+    for s in list(db.scalars(select(ScheduledCall).where(ScheduledCall.source == SOURCE))):
         if (s.etb or s.eta or now) < now - STALE_ROW:
             db.delete(s)
             continue

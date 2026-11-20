@@ -50,9 +50,24 @@ class Settings(BaseSettings):
     # so polling is budgeted (see app/providers/vesselapi.py). Showing its data publicly needs VesselAPI's consent.
     vesselapi_key: str = ""
     vesselapi_poll_enabled: bool = False  # set true to poll vesselapi_bbox with the key above
-    vesselapi_bbox: str = "79.2,6.2,80.4,7.7"  # lonLeft,latBottom,lonRight,latTop; lat span + lon span must be <= 4 degrees
+    vesselapi_bbox: str = ""  # lonLeft,latBottom,lonRight,latTop (span limit 4 degrees). Empty = no area is polled; there is no default box
     vesselapi_poll_minutes: int = Field(310, ge=15)
     vesselapi_monthly_budget: int = Field(140, ge=1, description="Max API calls per calendar month (free plan = 150)")
+    # MarineTraffic (PAID, credit-based): returns the ships in your MarineTraffic fleet. Off by default; polling is budgeted.
+    # Kpler container logistics (PAID annual subscription): upcoming vessel calls at Colombo. Off by default; budgeted.
+    kpler_api_key: str = ""
+    kpler_poll_enabled: bool = False
+    kpler_port_unlocode: str = "LKCMB"
+    kpler_poll_minutes: int = Field(360, ge=30)
+    kpler_monthly_budget: int = Field(300, ge=1, description="Max API calls per calendar month (pages count)")
+    kpler_max_pages: int = Field(5, ge=1, le=20, description="Pages of 50 calls per poll")
+    marinetraffic_key: str = ""
+    marinetraffic_poll_enabled: bool = False
+    marinetraffic_endpoint: Literal["custom-area", "fleet", "vessel"] = "custom-area"
+    marinetraffic_vessels: str = ""  # comma-separated IMO (7 digits) or MMSI (9 digits); used by endpoint "vessel"
+    marinetraffic_poll_minutes: int = Field(1440, ge=15, le=1440)  # also the look-back window, max 24 h
+    marinetraffic_monthly_budget: int = Field(30, ge=1, description="Max API calls per calendar month (pages count)")
+    marinetraffic_max_pages: int = Field(1, ge=1, le=10, description="Pages of 1000 positions per poll (area/fleet)")
     vesselapi_max_pages: int = Field(1, ge=1, le=10, description="Pages of up to 50 vessels fetched per poll")
 
     # SLPA Berthing Programme (scheduled berth times). Either drop the exported CSV into slpa_watch_dir, or set

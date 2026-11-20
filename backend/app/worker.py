@@ -12,7 +12,7 @@ import signal
 from app.config import get_settings
 from app.db import init_db, session_scope
 from app.models import DataSource
-from app.services import lifecycle, slpa
+from app.services import kpler, lifecycle, slpa
 from app.services.feed import FeedWriter
 from app.services.ingest import record_source, utcnow
 
@@ -29,6 +29,13 @@ def _ensure_sources() -> None:
         if s.feed_mode == "aisstream":
             if db.get(DataSource, "AISstream") is None:
                 record_source(db, "AISstream", "ais_stream", status="connecting" if s.aisstream_api_key else "not_configured")
+        # A poller that isn't running must not look healthy: show leftover rows of switched-off sources as not configured.
+        for name, running in (("VesselAPI", bool(s.vesselapi_key and s.vesselapi_poll_enabled)),
+                              ("MarineTraffic", bool(s.marinetraffic_key and s.marinetraffic_poll_enabled)),
+                              (kpler.SOURCE, bool(s.kpler_api_key and s.kpler_poll_enabled))):
+            row = db.get(DataSource, name)
+            if row is not None and not running:
+                row.status = "not_configured"
         if db.get(DataSource, slpa.SOURCE) is None:
             record_source(db, slpa.SOURCE, "port_schedule", status="not_configured")
         if db.get(DataSource, "SLPA schedule import") is None:
@@ -54,7 +61,7 @@ def _backfill_lk_port() -> None:
 
 def _lifecycle_cycle() -> dict[str, int]:
     with session_scope() as db:
-        promoted = slpa.promote_scheduled(db)   # SLPA-listed ships that AIS has now reported
+        promoted = slpa.promote_scheduled(db) + kpler.promote_scheduled(db)   # scheduled ships AIS has now reported
         result = lifecycle.run_cycle(db)
         return {**result, "promoted": promoted}
 
@@ -120,6 +127,31 @@ async def _slpa_loop(stop: asyncio.Event) -> None:
             pass
 
 
+def _kpler_sync() -> None:
+    s = get_settings()
+    try:
+        with session_scope() as db:
+            res = kpler.sync(db, key=s.kpler_api_key, unlocode=s.kpler_port_unlocode, max_pages=s.kpler_max_pages,
+                             monthly_budget=s.kpler_monthly_budget)
+        if res:
+            log.info("Kpler calls: %d new=%d updated=%d awaiting=%d", res.calls, res.imported, res.updated, res.awaiting)
+    except Exception as exc:  # noqa: BLE001 - keep polling; never log the URL or key
+        detail = f"HTTP {exc.code}" if hasattr(exc, "code") else type(exc).__name__
+        log.warning("Kpler sync failed: %s", detail)
+        with session_scope() as db:
+            record_source(db, kpler.SOURCE, kpler.KIND, error=f"{detail} from Kpler", status="degraded")
+
+
+async def _kpler_loop(stop: asyncio.Event) -> None:
+    s = get_settings()
+    while not stop.is_set():
+        await asyncio.to_thread(_kpler_sync)
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=s.kpler_poll_minutes * 60)
+        except TimeoutError:
+            pass
+
+
 def _retrain() -> None:
     from app.db import SessionLocal
     from app.ml import train
@@ -162,6 +194,14 @@ async def run_runtime(stop: asyncio.Event) -> None:
         vwriter = FeedWriter(vesselapi.SOURCE, vesselapi.KIND)
         tasks += [asyncio.create_task(vwriter.run(stop), name="vesselapi-writer"),
                   asyncio.create_task(vesselapi.run(stop, vwriter), name="vesselapi")]
+    if s.kpler_api_key and s.kpler_poll_enabled:
+        tasks.append(asyncio.create_task(_kpler_loop(stop), name="kpler"))
+    if s.marinetraffic_key and s.marinetraffic_poll_enabled:
+        from app.providers import marinetraffic
+
+        mwriter = FeedWriter(marinetraffic.SOURCE, marinetraffic.KIND)
+        tasks += [asyncio.create_task(mwriter.run(stop), name="marinetraffic-writer"),
+                  asyncio.create_task(marinetraffic.run(stop, mwriter), name="marinetraffic")]
     log.info("Runtime started (feed_mode=%s, vesselapi=%s)", s.feed_mode, bool(s.vesselapi_key and s.vesselapi_poll_enabled))
     await stop.wait()
     await asyncio.gather(*tasks, return_exceptions=True)
