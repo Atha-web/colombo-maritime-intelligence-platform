@@ -211,6 +211,7 @@ export type BerthMonitor = Envelope & {
   terminals: { name: string; count: number; vessels: PortCall[] }[];
   anchorage: PortCall[];
   upcoming: PortCall[];
+  awaiting_ais: ScheduledShip[];
   note: string;
 };
 export type DurationStat = { samples: number; median_hours: number | null };

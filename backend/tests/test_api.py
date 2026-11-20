@@ -235,3 +235,16 @@ def test_scheduled_endpoint(client, db):
     db.commit()
     body = client.get("/api/v1/port/colombo/scheduled").json()
     assert body["count"] == 2 and body["ships"][0]["status"] == "awaiting_ais" and {"as_of", "sources"} <= body.keys()
+
+
+def test_berth_monitor_lists_awaiting_ais_ships_in_the_next_48h(client, db):
+    from datetime import timedelta
+
+    from app.models import ScheduledCall
+    from app.services.ingest import utcnow
+    now = utcnow()
+    for name, etb in (("SOON", now + timedelta(hours=5)), ("LATER", now + timedelta(hours=90)), ("LONG GONE", now - timedelta(days=2))):
+        db.add(ScheduledCall(vessel_name=name, name_norm=name, etb=etb, source="SLPA Berthing Programme", updated_at=now))
+    db.commit()
+    body = client.get("/api/v1/port/colombo/berth-monitor").json()
+    assert [s["name"] for s in body["awaiting_ais"]] == ["SOON"]

@@ -66,13 +66,34 @@ export default function BerthMonitor() {
         </section>
         <section className="card" aria-labelledby="h-up">
           <div className="card-head"><h2 id="h-up">Upcoming berthings (48 h)</h2></div>
-          {!d ? <p className="empty">Loading…</p> : d.upcoming.length === 0 ? <p className="empty">No berthings are scheduled or predicted in the next 48 hours.</p> :
-            d.upcoming.map((c) => (
-              <div key={c.id}>
-                <ShipRow c={c} mode="upcoming" />
-                <div className="small muted" style={{ paddingBottom: 6 }}><StatusBadge status={c.status} label={c.status_label} /></div>
-              </div>
-            ))}
+          {!d ? <p className="empty">Loading…</p> : d.upcoming.length === 0 && (d.awaiting_ais?.length ?? 0) === 0 ? <p className="empty">No berthings are scheduled or predicted in the next 48 hours.</p> : (
+            <>
+              {d.upcoming.map((c) => (
+                <div key={c.id}>
+                  <ShipRow c={c} mode="upcoming" />
+                  <div className="small muted" style={{ paddingBottom: 6 }}><StatusBadge status={c.status} label={c.status_label} /></div>
+                </div>
+              ))}
+              {(d.awaiting_ais ?? []).map((s) => {
+                const when = s.scheduled_berth ?? s.eta;
+                return (
+                  <div key={s.name} className="ship-row">
+                    <div>
+                      <strong>{s.name}</strong>
+                      <span className="muted small" style={{ display: "block" }}>
+                        Awaiting AIS{s.berth_code ? ` · berth ${s.berth_code}` : ""}{s.service ? ` · ${s.service}` : ""} · {s.label}
+                      </span>
+                    </div>
+                    <div style={{ textAlign: "right" }}>
+                      <span className="small muted" style={{ display: "block" }}>{s.scheduled_berth ? "Scheduled berthing" : "Scheduled arrival"}</span>
+                      <b className="mono">{when ? fmtTime(when) : "—"}</b>
+                      {when && <span className="small muted" style={{ display: "block" }}>{fmtRelative(when)}</span>}
+                    </div>
+                  </div>
+                );
+              })}
+            </>
+          )}
         </section>
       </div>
     </div>

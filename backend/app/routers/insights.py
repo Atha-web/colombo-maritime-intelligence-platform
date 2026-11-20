@@ -30,6 +30,12 @@ def envelope(db: Session, now: datetime) -> dict:
     return {"as_of": now, "data_age_seconds": int((now - latest).total_seconds()) if latest else None, "sources": names}
 
 
+def _scheduled_out(s: ScheduledCall) -> dict:
+    return {"name": s.vessel_name, "eta": s.eta, "scheduled_berth": s.etb, "berth_code": s.berth_code, "service": s.service,
+            "reference": s.source_reference, "source": s.source, "status": "awaiting_ais",
+            "label": "OFFICIAL PORT DATA" if s.source == "SLPA Berthing Programme" else "PROVIDER ESTIMATE"}
+
+
 @router.get("/berth-monitor", summary="Occupancy by terminal, anchorage queue and upcoming berthings")
 def berth_monitor(db: Session = Depends(get_db)) -> dict:
     now = utcnow()
@@ -49,7 +55,11 @@ def berth_monitor(db: Session = Depends(get_db)) -> dict:
 
     horizon = now + timedelta(hours=48)
     upcoming = sorted((c for c in inbound + waiting if berth_key(c) <= horizon), key=berth_key)
+    # Scheduled ships AIS has not reported yet still belong on this page: the programme is the only source for them.
+    awaiting = sorted((x for x in db.scalars(select(ScheduledCall)) if now - timedelta(hours=12) <= (x.etb or x.eta or FAR_FUTURE) <= horizon),
+                      key=lambda x: x.etb or x.eta or FAR_FUTURE)
     return {**envelope(db, now), "alongside": len(alongside), "at_anchorage": len(waiting),
+            "awaiting_ais": [_scheduled_out(x) for x in awaiting],
             "terminals": terminals,
             "anchorage": [port_call_out(c, now) for c in sorted(waiting, key=lambda c: c.anchorage_entry_actual or FAR_FUTURE)],
             "upcoming": [port_call_out(c, now) for c in upcoming[:30]],
@@ -108,12 +118,7 @@ def scheduled(db: Session = Depends(get_db)) -> dict:
     now = utcnow()
     rows = db.scalars(select(ScheduledCall)).all()
     rows = sorted(rows, key=lambda s: s.etb or s.eta or FAR_FUTURE)
-    return {**envelope(db, now), "count": len(rows),
-            "ships": [{"name": s.vessel_name, "eta": s.eta, "scheduled_berth": s.etb, "berth_code": s.berth_code,
-                       "service": s.service, "reference": s.source_reference, "source": s.source,
-                       "status": "awaiting_ais",
-                       "label": "OFFICIAL PORT DATA" if s.source == "SLPA Berthing Programme" else "PROVIDER ESTIMATE"}
-                      for s in rows],
+    return {**envelope(db, now), "count": len(rows), "ships": [_scheduled_out(s) for s in rows],
             "note": "These ships are on the SLPA berthing programme (or a scheduling provider's list, labelled PROVIDER "
                     "ESTIMATE) but no AIS position has been received for them yet. They move to the normal tracking "
                     "views automatically once AIS reports them."}
