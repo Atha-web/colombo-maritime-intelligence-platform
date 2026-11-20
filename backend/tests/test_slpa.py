@@ -82,3 +82,15 @@ def test_reimport_replaces_the_awaiting_list(db):
     db.commit()
     assert {s.name_norm for s in db.scalars(select(ScheduledCall))} == {"ANOTHER SHIP", "ANOTHER UNSEEN"}   # old names dropped
 
+
+
+def test_programme_with_date_group_rows():
+    """The real export puts the date in its own row and leaves each ship's Date cell empty (saved as .xls HTML)."""
+    html = ("<table><tr><td>Date</td><td>ETA</td><td>ETB</td><td>B/No</td><td>Vessel</td></tr>"
+            "<tr><td>2026-11-20</td></tr>"
+            "<tr><td></td><td>1300 20/11</td><td>1400 20/11</td><td>2MN</td><td>CMA CGM DA NANG</td></tr>"
+            "<tr><td>2026-11-21</td></tr>"
+            "<tr><td></td><td>0900 21/11</td><td></td><td></td><td>SOL STRIDE</td></tr></table>")
+    rows = slpa.parse_programme(html)
+    assert [r.vessel for r in rows] == ["CMA CGM DA NANG", "SOL STRIDE"]
+    assert rows[0].etb is not None and rows[1].eta is not None and rows[1].etb is None

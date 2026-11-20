@@ -7,7 +7,7 @@ The page carries no IMO/MMSI, so vessels are matched by normalised name against 
 unmatched rows are reported and retried on every sync.
 
 Two ways in:
-  * watch folder (SLPA_WATCH_DIR): drop the CSV exported from the page; it is imported when the file changes.
+  * watch folder (SLPA_WATCH_DIR): drop the CSV (or the .xls HTML table) exported from the page; it is imported when the file changes.
   * fetch (SLPA_PROGRAMME_URL + SLPA_USER_AGENT): polled at most every 30 minutes. robots.txt is always checked and
     the fetch is skipped (status "blocked_by_robots") unless the site allows that user-agent. There is no override.
 """
@@ -123,7 +123,21 @@ def _table_rows(text: str) -> list[dict[str, str]]:
     if header_at is None:
         raise ValueError("No Berthing Programme table found (expected columns include Date, ETA, ETB, Vessel)")
     header = [c.strip().lower() for c in raw[header_at]]
-    return [dict(zip(header, r)) for r in raw[header_at + 1:] if any(c.strip() for c in r)]
+    # The page groups ships under a date row ("2026-11-19" alone in the row); each ship row then has an empty Date cell.
+    rows: list[dict[str, str]] = []
+    current = ""
+    for r in raw[header_at + 1:]:
+        cells = [c.strip() for c in r]
+        if not any(cells):
+            continue
+        if len([c for c in cells if c]) == 1 and re.fullmatch(r"\d{4}-\d{2}-\d{2}", next(c for c in cells if c)):
+            current = next(c for c in cells if c)
+            continue
+        row = dict(zip(header, r))
+        if not (row.get("date") or "").strip():
+            row["date"] = current
+        rows.append(row)
+    return rows
 
 
 def parse_programme(text: str) -> list[ProgrammeRow]:
@@ -245,7 +259,7 @@ _seen_mtime: dict[str, float] = {}
 
 
 def newest_watched_file(watch_dir: str) -> tuple[Path, float] | None:
-    files = [p for p in Path(watch_dir).glob("*") if p.suffix.lower() in (".csv", ".html", ".htm")] if Path(watch_dir).is_dir() else []
+    files = [p for p in Path(watch_dir).glob("*") if p.suffix.lower() in (".csv", ".html", ".htm", ".xls")] if Path(watch_dir).is_dir() else []
     if not files:
         return None
     p = max(files, key=lambda f: f.stat().st_mtime)
