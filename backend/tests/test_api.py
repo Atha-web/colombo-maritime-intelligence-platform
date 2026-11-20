@@ -192,3 +192,14 @@ def test_berth_monitor_and_analytics_shapes(client):
     assert bm["terminals"] == [] and bm["upcoming"] == []
     an = client.get("/api/v1/port/colombo/analytics?days=3").json()
     assert len(an["daily"]) == 3 and "accuracy" in an and "limitations" in an
+
+
+def test_search_finds_unclassified_ships_and_explains_empty_results(client, db, ingestor):
+    from .conftest import T0, move
+    ingestor.apply_static(db, [__import__("app.services.ingest", fromlist=["StaticUpdate"]).StaticUpdate(mmsi="636000011", source="t", name="MYSTERY ONE")], now=T0)
+    db.commit()
+    move(db, ingestor, "636000011", 6.9, 79.8, T0)   # no ship_type yet: not classified, but visible on the map
+    hit = client.get("/api/v1/search?q=mystery").json()
+    assert hit["count"] == 1 and hit["results"][0]["mmsi"] == "636000011"
+    miss = client.get("/api/v1/search?q=zzzz").json()
+    assert miss["count"] == 0 and "seen 1 vessel" in miss["note"] and "IMO or MMSI" in miss["note"]

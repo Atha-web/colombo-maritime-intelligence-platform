@@ -4,18 +4,23 @@ from __future__ import annotations
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, Path, Query
-from sqlalchemy import case, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from app.classify import normalize_name
 from app.db import get_db
-from app.deps import active_call_status, current_call, identifier_kind, public_vessel_filter, resolve_vessel
+from app.deps import active_call_status, current_call, identifier_kind, map_vessel_filter, resolve_vessel
 from app.services.eta_service import eta_for_vessel
 from app.models import Position, Vessel
 from app.schemas import (LABEL_AIS, LABEL_ESTIMATE, LABEL_INFERRED, LABEL_OFFICIAL, SearchResponse,
                          VesselDetail)
 from app.services.ingest import utcnow
 from app.services.presenters import port_call_out, vessel_summary
+
+def fmt_age(delta) -> str:
+    mins = int(delta.total_seconds() // 60)
+    return f"{mins} min" if mins < 90 else f"{mins // 60} h" if mins < 48 * 60 else f"{mins // 1440} days"
+
 
 router = APIRouter(prefix="/api/v1", tags=["vessels"])
 
@@ -27,7 +32,7 @@ def search(q: str = Query(min_length=2, max_length=40, description="Vessel name 
            limit: int = Query(20, ge=1, le=50), db: Session = Depends(get_db)) -> SearchResponse:
     q = q.strip()
     kind = identifier_kind(q)
-    stmt = select(Vessel).where(*public_vessel_filter())
+    stmt = select(Vessel).where(*map_vessel_filter())  # same visibility as the map
     note = None
     if kind == "imo":
         stmt = stmt.where(Vessel.imo == q)
@@ -44,8 +49,14 @@ def search(q: str = Query(min_length=2, max_length=40, description="Vessel name 
     now = utcnow()
     calls = active_call_status(db, [v.id for v in rows])
     if not rows:
-        note = ("No vessel matched in the tracked area. Only vessels seen by the active data feed can be found; "
-                "global discovery needs a licensed catalogue provider.")
+        known = db.scalar(select(func.count(Vessel.id)).where(*map_vessel_filter())) or 0
+        latest = db.scalar(select(func.max(Vessel.position_at)).where(*map_vessel_filter()))
+        seen = (f"This platform has seen {known} vessel{'' if known == 1 else 's'} so far"
+                + (f", the latest position {fmt_age(now - latest)} ago" if latest else "") + ". ")
+        hint = ("Try the vessel's IMO or MMSI number, or a shorter part of the name. "
+                if kind == "name" else "Check the number for typos. ")
+        note = ("No vessel matched. " + seen + hint + "Only vessels reported by the live AIS feed can be found; "
+                "searching the whole world needs a licensed vessel catalogue.")
     return SearchResponse(query=q, kind=kind, note=note, count=len(rows),
                           results=[vessel_summary(v, now, calls.get(v.id)) for v in rows])
 
