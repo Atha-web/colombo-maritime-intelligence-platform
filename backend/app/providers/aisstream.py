@@ -118,6 +118,33 @@ def parse_message(msg: dict, now: datetime | None = None) -> PositionUpdate | St
     return None
 
 
+CONFIRMATION_TIMEOUT_S = 10.0
+
+
+def _handle(raw: str | bytes, writer: FeedWriter) -> bool:
+    """Route one raw stream frame. Returns True if it was the SubscriptionConfirmation."""
+    try:
+        payload = json.loads(raw)
+    except (ValueError, TypeError):
+        writer.reject("unparseable_json")
+        return False
+    if "error" in payload:  # e.g. invalid API key; surfaced on the status page
+        raise RuntimeError(f"AISstream error: {str(payload['error'])[:200]}")
+    if payload.get("MessageType") == "SubscriptionConfirmation":
+        # Not a data record. Quickstart: check that compression was negotiated (needed from September 2026).
+        compression = ((payload.get("Message") or {}).get("CompressionEnabled"))
+        log.info("AISstream subscription confirmed (compression=%s)", compression)
+        if compression is False:
+            log.warning("AISstream did not enable permessage-deflate; uncompressed connections get bandwidth limits from Sept 2026")
+        return True
+    update = parse_message(payload)
+    if update is None:
+        writer.reject("unusable_message")  # no MMSI, position "not available", or a message type we don't use
+    else:
+        writer.submit(update)
+    return False
+
+
 async def run(stop: asyncio.Event, writer: FeedWriter) -> None:
     """Consume the stream until `stop` is set, reconnecting with exponential backoff."""
     from websockets.asyncio.client import connect  # imported lazily: only needed in live mode
@@ -135,24 +162,20 @@ async def run(stop: asyncio.Event, writer: FeedWriter) -> None:
             async with connect(URL, ping_interval=20, ping_timeout=20, max_size=2**22, open_timeout=15) as ws:
                 await ws.send(json.dumps(subscription))
                 log.info("Connected to AISstream, boxes=%s", settings.aisstream_boxes)
+                # Quickstart: a valid subscription is always answered with a SubscriptionConfirmation; an invalid one
+                # gets no reply at all. Wait briefly so a bad key or box is reported instead of looking like silence.
+                try:
+                    first = await asyncio.wait_for(ws.recv(), timeout=CONFIRMATION_TIMEOUT_S)
+                except TimeoutError as exc:
+                    raise RuntimeError("No SubscriptionConfirmation from AISstream; check the API key and bounding boxes") from exc
+                confirmed = _handle(first, writer)
                 attempt = 0
-                writer.note_status("connected")
+                if confirmed:
+                    writer.note_status("connected")
                 async for raw in ws:
                     if stop.is_set():
                         break
-                    try:
-                        payload = json.loads(raw)
-                    except (ValueError, TypeError):
-                        writer.reject("unparseable_json")
-                        continue
-                    if "error" in payload:  # e.g. invalid API key; surfaced on the status page
-                        raise RuntimeError(f"AISstream error: {str(payload['error'])[:200]}")
-                    update = parse_message(payload)
-                    if update is None:
-                        # no MMSI, position "not available", or a message type we don't use
-                        writer.reject("unusable_message")
-                    else:
-                        writer.submit(update)
+                    _handle(raw, writer)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - reconnect on anything

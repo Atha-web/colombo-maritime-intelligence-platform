@@ -42,6 +42,14 @@ class Settings(BaseSettings):
     ml_min_calls: int = Field(30, ge=5)
     ml_retrain_hours: int = Field(24, ge=0)
 
+    # VesselAPI (https://vesselapi.com): second AIS source, terrestrial coverage. The free plan allows 150 calls a month,
+    # so polling is budgeted (see app/providers/vesselapi.py). Showing its data publicly needs VesselAPI's consent.
+    vesselapi_key: str = ""
+    vesselapi_bbox: str = "79.2,6.2,80.4,7.7"  # lonLeft,latBottom,lonRight,latTop; lat span + lon span must be <= 4 degrees
+    vesselapi_poll_minutes: int = Field(310, ge=15)
+    vesselapi_monthly_budget: int = Field(140, ge=1, description="Max API calls per calendar month (free plan = 150)")
+    vesselapi_max_pages: int = Field(1, ge=1, le=10, description="Pages of up to 50 vessels fetched per poll")
+
     # SLPA Berthing Programme (scheduled berth times). Either drop the exported CSV into slpa_watch_dir, or set
     # slpa_programme_url + slpa_user_agent to fetch it (robots.txt is always honoured; polling is >= 30 min).
     slpa_watch_dir: str = "./data/slpa"
