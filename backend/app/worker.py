@@ -32,6 +32,7 @@ def _ensure_sources() -> None:
         # A poller that isn't running must not look healthy: show leftover rows of switched-off sources as not configured.
         for name, running in (("VesselAPI", bool(s.vesselapi_key and s.vesselapi_poll_enabled)),
                               ("MarineTraffic", bool(s.marinetraffic_key and s.marinetraffic_poll_enabled)),
+                              ("VesselFinder", bool(s.vesselfinder_key and s.vesselfinder_poll_enabled)),
                               (kpler.SOURCE, bool(s.kpler_api_key and s.kpler_poll_enabled))):
             row = db.get(DataSource, name)
             if row is not None and not running:
@@ -197,6 +198,12 @@ async def run_runtime(stop: asyncio.Event) -> None:
                   asyncio.create_task(vesselapi.run(stop, vwriter), name="vesselapi")]
     if s.kpler_api_key and s.kpler_poll_enabled:
         tasks.append(asyncio.create_task(_kpler_loop(stop), name="kpler"))
+    if s.vesselfinder_key and s.vesselfinder_poll_enabled:
+        from app.providers import vesselfinder
+
+        fwriter = FeedWriter(vesselfinder.SOURCE, vesselfinder.KIND)
+        tasks += [asyncio.create_task(fwriter.run(stop), name="vesselfinder-writer"),
+                  asyncio.create_task(vesselfinder.run(stop, fwriter), name="vesselfinder")]
     if s.marinetraffic_key and s.marinetraffic_poll_enabled:
         from app.providers import marinetraffic
 

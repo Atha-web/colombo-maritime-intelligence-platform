@@ -61,6 +61,14 @@ class Settings(BaseSettings):
     kpler_poll_minutes: int = Field(360, ge=30)
     kpler_monthly_budget: int = Field(300, ge=1, description="Max API calls per calendar month (pages count)")
     kpler_max_pages: int = Field(5, ge=1, le=20, description="Pages of 50 calls per poll")
+    # VesselFinder Vessels API (PAID, credits): fills the mid-ocean gap for Colombo-bound ships the free feed has not heard. Off by default.
+    vesselfinder_key: str = ""
+    vesselfinder_poll_enabled: bool = False
+    vesselfinder_poll_minutes: int = Field(1440, ge=60)
+    vesselfinder_stale_minutes: int = Field(180, ge=10, description="Only ask for ships whose last position is older than this")
+    vesselfinder_max_ships: int = Field(15, ge=1, le=100)
+    vesselfinder_sat_credits: int = Field(10, ge=1, description="Credits per satellite record (terrestrial records cost 1)")
+    vesselfinder_monthly_budget: int = Field(2400, ge=1, description="Max credits per calendar month")
     marinetraffic_key: str = ""
     marinetraffic_poll_enabled: bool = False
     marinetraffic_endpoint: Literal["custom-area", "fleet", "vessel"] = "custom-area"

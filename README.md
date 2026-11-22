@@ -100,8 +100,8 @@ adding a paid catalogue or port-call API means writing one more adapter that emi
   (seconds 0–59) was parsed as a Unix epoch, giving 1970 dates; the ETA was added to "now" instead of the position time.
 * Added the full port-call lifecycle, berth/departure predictions, prediction snapshots and back-test, per-IP rate limiting,
   security headers, batched writes, retention pruning, input validation, accessibility work, CI, and tests.
-* The paid MarineTraffic/VesselFinder adapters in the starter were **not carried over**: they could not be tested without
-  paid accounts. Add them behind the adapter interface when you hold contracts.
+* The starter's paid adapters were not carried over. MarineTraffic, Kpler and VesselFinder connectors were rebuilt as opt-in,
+  budgeted pollers (see `.env.example`). They have only been tested against recorded sample responses, not paid accounts.
 
 ## Before a public launch (checklist)
 
