@@ -38,8 +38,9 @@ def _ensure_sources() -> None:
                 row.status = "not_configured"
         if db.get(DataSource, slpa.SOURCE) is None:
             record_source(db, slpa.SOURCE, "port_schedule", status="not_configured")
-        if db.get(DataSource, "SLPA schedule import") is None:
-            record_source(db, "SLPA schedule import", "port_schedule", status="not_configured")
+        stale = db.get(DataSource, "SLPA schedule import")   # row of the removed CSV importer
+        if stale is not None:
+            db.delete(stale)
 
 
 def _backfill_lk_port() -> None:

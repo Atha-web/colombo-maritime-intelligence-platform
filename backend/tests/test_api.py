@@ -167,6 +167,8 @@ def test_search_rate_limit(db, fleet, monkeypatch):
 def test_websocket_streams_map_snapshot(client, fleet):
     from app.routers import port
     port.map_cache._value = None
+    from app.routers import system
+    system.ws_cache._value = None
     with client.websocket_connect("/ws/v1/vessels") as ws:
         msg = ws.receive_json()
     assert msg["type"] == "vessel_positions" and msg["count"] == 2

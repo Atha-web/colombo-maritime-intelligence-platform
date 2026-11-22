@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.config import get_settings
 from app.db import SessionLocal, get_db
-from app.deps import (TTLCache, active_call_status, map_recency_filter, map_vessel_filter, public_call_filter,
+from app.deps import (TTLCache, active_call_status, map_recency_filter, map_vessel_filter,
                       public_vessel_filter)
 from app.geo import APPROACH_RADIUS_NM, GEOFENCES, PORT_NAME, PORT_REF, PORT_UNLOCODE
 from app.models import PortCall, Prediction, Vessel
@@ -27,7 +27,7 @@ FAR_FUTURE = datetime(9999, 1, 1, tzinfo=timezone.utc)
 
 def _load_calls(db: Session, *conds, limit: int = 200) -> list[PortCall]:
     stmt = (select(PortCall).join(Vessel, Vessel.id == PortCall.vessel_id).options(joinedload(PortCall.vessel))
-            .where(*public_vessel_filter(), *public_call_filter(), *conds))
+            .where(*public_vessel_filter(), *conds))
     return list(db.scalars(stmt.limit(limit)).unique().all())
 
 
@@ -67,7 +67,7 @@ def summary(db: Session = Depends(get_db)) -> Summary:
     now = utcnow()
     s = get_settings()
     base = (select(func.count(PortCall.id)).join(Vessel, Vessel.id == PortCall.vessel_id)
-            .where(*public_vessel_filter(), *public_call_filter()))
+            .where(*public_vessel_filter()))
 
     def count(*conds) -> int:
         return db.scalar(base.where(*conds)) or 0
@@ -151,7 +151,7 @@ def accuracy(db: Session = Depends(get_db)) -> dict:
         rows = db.execute(select(Prediction.generated_at, Prediction.predicted_for, col, PortCall.id)
                           .join(PortCall, PortCall.id == Prediction.port_call_id)
                           .join(Vessel, Vessel.id == PortCall.vessel_id)
-                          .where(Prediction.kind == kind, col.is_not(None), *public_vessel_filter(), *public_call_filter())).all()
+                          .where(Prediction.kind == kind, col.is_not(None), *public_vessel_filter())).all()
         buckets: dict[str, list[float]] = defaultdict(list)
         for gen, pred, actual, cid in rows:
             horizon = (actual - gen).total_seconds() / 3600

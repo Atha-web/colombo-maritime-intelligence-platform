@@ -4,7 +4,7 @@ import pytest
 from sqlalchemy import select
 
 from app.models import PortCall, ScheduledCall, Vessel
-from app.services import kpler, slpa
+from app.services import kpler, quota, slpa
 
 from .conftest import T0
 
@@ -79,7 +79,7 @@ def test_sync_follows_pages_counts_calls_and_respects_budget(db):
         return payload("https://api.kpler.com/v1/logistics/containers/shipping/calls?page=2") if len(urls) == 1 else payload(names=("THIRD",))
 
     kpler.sync(db, key="k", unlocode="LKCMB", max_pages=5, monthly_budget=10, now=T0, fetch=fake)
-    assert len(urls) == 2 and "filter%5Bport.unlocode%5D=LKCMB" in urls[0] and kpler.calls_used(db, T0) == 2
+    assert len(urls) == 2 and "filter%5Bport.unlocode%5D=LKCMB" in urls[0] and quota.used(db, kpler.SOURCE, T0) == 2
     urls.clear()
     assert kpler.sync(db, key="k", unlocode="LKCMB", max_pages=5, monthly_budget=2, now=T0, fetch=fake) is None
     assert urls == []                                                          # budget spent: no HTTP call

@@ -15,7 +15,7 @@ import json
 import logging
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, delete, or_, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from app import eta as eta_model
@@ -37,6 +37,7 @@ LOST_CONTACT = timedelta(hours=72)
 GAP_LOST_CONTACT = timedelta(days=10)  # ships last seen >300 nm out are assumed to be crossing a coverage gap
 DEPARTING_LOST = timedelta(hours=6)
 SNAPSHOT_DELTA = timedelta(minutes=15)
+PRUNE_CHUNK = 5000
 
 
 # ---------------------------------------------------------------- helpers
@@ -294,6 +295,8 @@ def run_cycle(db: Session, now: datetime | None = None) -> dict[str, int]:
             db.flush()
             opened += 1
         _advance(db, v, call, now, dwell)
+        if call.status == "departed" and (v.colombo_bound_basis or "").startswith("Port schedule"):
+            v.colombo_bound, v.colombo_bound_basis = False, None  # visit over; a new schedule row or AIS destination re-marks it
         if is_new and zone != "outside":
             # We only started watching after the vessel was already here, so event times are lower bounds.
             for e in call.events:
@@ -310,6 +313,17 @@ def run_cycle(db: Session, now: datetime | None = None) -> dict[str, int]:
 def prune(db: Session, now: datetime | None = None) -> int:
     """Retention: drop old position history (PRD NFR-015/legal retention)."""
     now = now or utcnow()
-    cutoff = now - timedelta(days=get_settings().position_retention_days)
-    res = db.execute(delete(Position).where(Position.observed_at < cutoff))
-    return res.rowcount or 0
+    days = get_settings().position_retention_days
+    cutoff = now - timedelta(days=days)
+    total = 0
+    while True:  # chunked so the SQLite write lock is never held long enough to stall the AIS writer
+        ids = db.scalars(select(Position.id).where(Position.observed_at < cutoff).limit(PRUNE_CHUNK)).all()
+        if not ids:
+            break
+        db.execute(delete(Position).where(Position.id.in_(ids)))
+        db.commit()
+        total += len(ids)
+    # Ships nobody has heard from for the retention period and that never had a port call or schedule entry.
+    gone = db.execute(delete(Vessel).where(func.coalesce(Vessel.position_at, Vessel.updated_at) < cutoff,
+                                           Vessel.id.not_in(select(PortCall.vessel_id)))).rowcount or 0
+    return total + gone

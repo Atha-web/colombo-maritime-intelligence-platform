@@ -17,13 +17,14 @@ import csv
 import io
 import logging
 import re
+import urllib.request
 import urllib.robotparser
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
@@ -257,11 +258,18 @@ def _robots_allows(url: str, agent: str) -> bool:
     return rp.can_fetch(agent, url)
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
 def fetch_programme(url: str, agent: str) -> str:
     if not _robots_allows(url, agent):
         raise RobotsDisallowed(f"robots.txt at {urlsplit(url).netloc} does not allow user-agent {agent!r}")
     req = Request(url, headers={"User-Agent": agent, "Accept": "text/html,text/csv"})
-    with urlopen(req, timeout=30) as resp:  # noqa: S310 - scheme is https from settings
+    # Redirects are refused: robots.txt was checked for this URL only, not for wherever a redirect would lead.
+    opener = urllib.request.build_opener(_NoRedirect)
+    with opener.open(req, timeout=30) as resp:  # noqa: S310 - scheme is https from settings
         return resp.read().decode(resp.headers.get_content_charset() or "utf-8", errors="replace")
 
 

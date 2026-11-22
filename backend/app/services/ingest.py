@@ -66,10 +66,6 @@ def _position_problem(u: PositionUpdate, now: datetime) -> str | None:
     return None
 
 
-def _valid_position(u: PositionUpdate, now: datetime) -> bool:
-    return _position_problem(u, now) is None
-
-
 def _why(reasons: Counter | None, reason: str) -> None:
     if reasons is not None:
         reasons[reason] += 1

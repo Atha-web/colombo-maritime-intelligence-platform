@@ -115,3 +115,10 @@ def test_sri_lanka_ship_is_found_among_many_with_the_same_name(db):
                       position_at=T0 + timedelta(hours=i), lk_port="Colombo" if i == 0 else None))   # the bound one is the oldest
     db.flush()
     assert slpa._match_vessel(db, "SEA STAR").mmsi == "636000100"
+
+
+def test_fetch_refuses_redirects():
+    import urllib.request
+    handler = slpa._NoRedirect()
+    req = urllib.request.Request("https://example.org/a")
+    assert handler.redirect_request(req, None, 302, "Found", {}, "https://other.example/b") is None

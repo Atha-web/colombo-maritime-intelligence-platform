@@ -29,10 +29,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.classify import normalize_name
-from app.models import DataSource, PortCall, ScheduledCall, Vessel
+from app.models import PortCall, ScheduledCall, Vessel
 from app.services.ingest import record_source, utcnow
 from app.services.lifecycle import ACTIVE
-from app.services import slpa
+from app.services import quota, slpa
 from app.services.slpa import SOURCE as SLPA_SOURCE
 from app.services.slpa import STALE_ROW
 
@@ -229,32 +229,12 @@ def first_url(unlocode: str) -> str:
     return f"{BASE_URL}/shipping/calls?{q}"
 
 
-def _period(now: datetime) -> str:
-    return now.strftime("%Y-%m")
-
-
-def calls_used(db: Session, now: datetime) -> int:
-    row = db.get(DataSource, SOURCE)
-    return (row.quota_used or 0) if row and row.quota_period == _period(now) else 0
-
-
-def _spend(db: Session, n: int, now: datetime) -> None:
-    row = db.get(DataSource, SOURCE)
-    if row is None:
-        row = DataSource(name=SOURCE, kind=KIND, status="connecting", records_received=0, records_rejected=0)
-        db.add(row)
-    if row.quota_period != _period(now):
-        row.quota_period, row.quota_used = _period(now), 0
-    row.quota_used = (row.quota_used or 0) + n
-    db.flush()
-
-
 def sync(db: Session, *, key: str, unlocode: str, max_pages: int, monthly_budget: int,
          now: datetime | None = None, fetch=fetch_page) -> SyncResult | None:
     """One poll. Every HTTP call is counted first (a failed request can still be billed); returns None when the monthly
     budget is already spent. Raises on HTTP/parse problems (the caller records them)."""
     now = now or utcnow()
-    left = monthly_budget - calls_used(db, now)
+    left = monthly_budget - quota.used(db, SOURCE, now)
     if left <= 0:
         record_source(db, SOURCE, KIND, error=f"Monthly call budget spent ({monthly_budget}/{monthly_budget})",
                       status="quota_exhausted", now=now)
@@ -262,7 +242,7 @@ def sync(db: Session, *, key: str, unlocode: str, max_pages: int, monthly_budget
     calls: list[KCall] = []
     url: str | None = first_url(unlocode)
     for _ in range(min(max_pages, left)):
-        _spend(db, 1, now)
+        quota.spend(db, SOURCE, KIND, 1, now)
         db.commit()   # keep the count even if the next step fails
         payload = fetch(key, url)
         page = parse_calls(payload)

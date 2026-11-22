@@ -54,7 +54,7 @@ Tests: `cd backend && pytest` (88 tests) and `cd web && npm test && npm run type
 | Predicted **arrival**, **berthing** and **departure** with uncertainty ranges | vessel page, tables |
 | Port-call timeline and event log with provenance | vessel page |
 | Prediction accuracy back-test and data-source health | `/status` |
-| Authorised schedule import with rejected-row report | `python -m app.services.schedule file.csv` |
+| SLPA berthing programme import (drop the exported file in `backend/data/slpa/`) | `/schedule`, `/berths` |
 
 Every value carries a label: `AIS REPORTED`, `INFERRED FROM AIS`, `PLATFORM ESTIMATE` or `OFFICIAL PORT DATA`.
 

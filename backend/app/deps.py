@@ -42,10 +42,6 @@ def map_recency_filter(now: datetime):
                and_(or_(Vessel.colombo_bound.is_(True), Vessel.lk_port.is_not(None)), Vessel.position_at >= now - GAP_MAX_AGE))
 
 
-def public_call_filter() -> list:
-    return []
-
-
 def identifier_kind(q: str) -> str:
     q = q.strip()
     if q.isdigit() and len(q) == 7:

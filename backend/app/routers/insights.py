@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.db import get_db
-from app.deps import public_call_filter, public_vessel_filter
+from app.deps import public_vessel_filter
 from app.models import DataSource, PortCall, ScheduledCall, Vessel
 from app.routers.port import FAR_FUTURE, _load_calls, accuracy
 from app.services.durations import MIN_SAMPLES
@@ -78,7 +78,7 @@ def analytics(days: int = 7, db: Session = Depends(get_db)) -> dict:
     since = now - timedelta(days=days)
 
     status_counts = dict(db.execute(select(PortCall.status, func.count(PortCall.id)).join(Vessel, Vessel.id == PortCall.vessel_id)
-                                    .where(*public_vessel_filter(), *public_call_filter()).group_by(PortCall.status)).all())
+                                    .where(*public_vessel_filter()).group_by(PortCall.status)).all())
 
     arrivals: Counter[str] = Counter()
     departures: Counter[str] = Counter()

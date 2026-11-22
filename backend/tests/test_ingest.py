@@ -1,11 +1,10 @@
-import io
 from datetime import timedelta
 
 from sqlalchemy import func, select
 
 from app.models import PortCall, Position, Vessel
 from app.services.ingest import PositionUpdate, StaticUpdate
-from app.services.schedule import import_schedule
+from app.services.slpa import ProgrammeRow, apply_programme
 
 from .conftest import T0, make_vessel, move
 
@@ -60,50 +59,24 @@ def test_history_writes_are_throttled_but_latest_is_always_current(db, ingestor)
 
 def test_schedule_binding_survives_ais_destination_updates(db, ingestor):
     make_vessel(db, ingestor, destination="SINGAPORE")
-    csv_text = ("vessel_name,imo,mmsi,eta,terminal,berth,source_reference\n"
-                "TEST CARRIER,,636000001,2026-11-20T06:30:00+05:30,JCT,J1,REF-1\n")
-    res = import_schedule(db, io.StringIO(csv_text), now=T0)
+    row = ProgrammeRow(vessel="TEST CARRIER", eta=T0 + timedelta(days=1), etb=None, berth="J1", ref="REF-1", service=None)
+    assert apply_programme(db, [row], now=T0).imported == 1
     db.commit()
-    assert res.imported == 1 and not res.rejected
     ingestor.apply_static(db, [StaticUpdate(mmsi="636000001", source="t", destination="SINGAPORE")], now=T0)
     v = db.scalar(select(Vessel))
     assert v.colombo_bound and v.colombo_bound_basis.startswith("Port schedule")
     call = db.scalar(select(PortCall))
-    assert call.official and call.terminal_name == "JCT" and call.berth_code == "J1"
-    assert call.eta_reported.isoformat().startswith("2026-11-20T01:00")  # +05:30 converted to UTC
-
-
-def test_schedule_import_reports_rejected_rows(db):
-    csv_text = (
-        "vessel_name,imo,mmsi,eta,terminal,berth,source_reference\n"
-        "GOOD ONE,9074729,636000009,2026-11-20T06:30:00+05:30,T,B,R1\n"
-        "NO TZ,,636000008,2026-11-20T06:30:00,T,B,R2\n"
-        "BAD IMO,1234568,636000007,2026-11-20T06:30:00+05:30,T,B,R3\n"
-        "NO IDS,,,2026-11-20T06:30:00+05:30,T,B,R4\n"
-        "UNKNOWN NO MMSI,9074729,,2026-11-20T06:30:00+05:30,T,B,R5\n")
-    res = import_schedule(db, io.StringIO(csv_text), now=T0)
-    reasons = {r["line"]: r["reason"] for r in res.rejected}
-    # Line 6 has no MMSI but its IMO matches the vessel created from line 2, so it updates that call.
-    assert (res.imported, res.updated, len(res.rejected)) == (1, 1, 3)
-    assert "timezone" in reasons[3] and "invalid IMO" in reasons[4] and "required" in reasons[5]
-
-
-def test_schedule_requires_columns(db):
-    import pytest
-    with pytest.raises(ValueError, match="missing required columns"):
-        import_schedule(db, io.StringIO("vessel_name,eta\nX,2026-01-01T00:00:00Z\n"))
+    assert call.official and call.berth_code == "J1" and call.eta_reported == T0 + timedelta(days=1)
 
 
 def test_scheduled_berth_time_and_delay(db, ingestor):
     from app.services.presenters import berth_delay
     make_vessel(db, ingestor, destination="SINGAPORE")
-    csv_text = ("vessel_name,imo,mmsi,eta,terminal,berth,source_reference,berth_time\n"
-                "TEST CARRIER,,636000001,2026-11-20T06:30:00+05:30,JCT,J1,REF-1,2026-11-20T10:00:00+05:30\n")
-    res = import_schedule(db, io.StringIO(csv_text), now=T0)
+    etb = T0 + timedelta(days=1)
+    apply_programme(db, [ProgrammeRow(vessel="TEST CARRIER", eta=etb - timedelta(hours=4), etb=etb, berth="J1", ref="R", service=None)], now=T0)
     db.commit()
-    assert res.imported == 1 and not res.rejected
     call = db.scalar(select(PortCall))
-    assert call.berth_time_scheduled.isoformat().startswith("2026-11-20T04:30")
+    assert call.berth_time_scheduled == etb
     assert berth_delay(call) == (None, None)
     call.berth_time_predicted = call.berth_time_scheduled + timedelta(minutes=90)
     assert berth_delay(call) == (90, "predicted")

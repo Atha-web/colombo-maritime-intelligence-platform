@@ -17,7 +17,7 @@ from typing import Any
 
 from app.config import get_settings
 from app.db import session_scope
-from app.models import DataSource
+from app.services import quota
 from app.services.feed import FeedWriter
 from app.services.ingest import PositionUpdate, StaticUpdate, utcnow
 
@@ -86,26 +86,14 @@ def fetch_page(key: str, bbox: tuple[float, float, float, float], now: datetime,
 
 
 # ------------------------------------------------------------------ monthly call budget (persisted)
-def _period(now: datetime) -> str:
-    return now.strftime("%Y-%m")
-
-
 def calls_used(now: datetime | None = None) -> int:
-    now = now or utcnow()
     with session_scope() as db:
-        row = db.get(DataSource, SOURCE)
-        return (row.quota_used or 0) if row and row.quota_period == _period(now) else 0
+        return quota.used(db, SOURCE, now or utcnow())
 
 
 def _spend(n: int, now: datetime) -> None:
     with session_scope() as db:
-        row = db.get(DataSource, SOURCE)
-        if row is None:
-            row = DataSource(name=SOURCE, kind=KIND, status="connecting", records_received=0, records_rejected=0)
-            db.add(row)
-        if row.quota_period != _period(now):
-            row.quota_period, row.quota_used = _period(now), 0
-        row.quota_used = (row.quota_used or 0) + n
+        quota.spend(db, SOURCE, KIND, n, now)
 
 
 def poll_once(writer: FeedWriter, key: str, bbox: tuple[float, float, float, float], max_pages: int,

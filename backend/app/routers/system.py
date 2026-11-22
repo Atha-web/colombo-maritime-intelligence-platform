@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app import __version__
 from app.config import get_settings
 from app.db import get_db
+from app.deps import TTLCache
 from app.geo import APPROACH_RADIUS_NM, PORT_NAME, PORT_REF, PORT_UNLOCODE
 from app.middleware import client_ip
 from app.models import DataSource
@@ -93,6 +94,11 @@ def sources(db: Session = Depends(get_db)) -> dict:
 _ws_by_ip: dict[str, int] = defaultdict(int)
 MAX_WS_PER_IP = 8
 PUSH_INTERVAL_S = 5
+ws_cache = TTLCache(ttl_s=PUSH_INTERVAL_S - 0.5)
+
+
+def _encoded_snapshot() -> str:
+    return json.dumps({"type": "vessel_positions", **jsonable_encoder(map_cache.get(build_map_snapshot))})
 
 
 @router.websocket("/ws/v1/vessels")
@@ -106,8 +112,7 @@ async def vessel_stream(ws: WebSocket) -> None:
     _ws_by_ip[ip] += 1
     try:
         while True:
-            snapshot = await asyncio.to_thread(map_cache.get, build_map_snapshot)
-            await ws.send_json({"type": "vessel_positions", **jsonable_encoder(snapshot)})
+            await ws.send_text(await asyncio.to_thread(ws_cache.get, _encoded_snapshot))  # encoded once per refresh, not per viewer
             await asyncio.sleep(PUSH_INTERVAL_S)
     except (WebSocketDisconnect, RuntimeError):
         pass
