@@ -20,6 +20,7 @@ def test_parse_reads_units_labels_the_source_and_keeps_empty_destination_out():
     pos = [u for u in out if isinstance(u, PositionUpdate)]
     st = [u for u in out if isinstance(u, StaticUpdate)]
     assert len(pos) == 1 and pos[0].source == "VesselFinder satellite" and pos[0].sog == 18.4 and pos[0].observed_at.tzinfo
+    assert st[0].ship_type is None                                # VesselFinder TYPE is not trusted
     assert st[0].imo == "9000001" and st[0].length_m == 300 and st[0].beam_m == 40 and st[0].destination is None and st[0].eta.tzinfo
 
 
@@ -30,23 +31,23 @@ def test_credits_follow_the_source_field():
 def test_poll_pays_actual_credits_and_caps_ships_to_the_budget(db):
     seen = []
 
-    def fake(key, mmsis):
-        seen.append(mmsis)
+    def fake(key, mmsis, interval):
+        seen.append((mmsis, interval))
         return [{"AIS": AIS}]
 
     w = FeedWriter(vf.SOURCE, vf.KIND)
-    assert vf.poll_once(w, "k", ["1", "2", "3"], 10, budget_left=25, now=T0, fetcher=fake) == 2
-    assert seen == [["1", "2"]]                                  # 25 credits pay for two satellite records at 10
+    assert vf.poll_once(w, "k", ["1", "2", "3"], 10, budget_left=25, interval=1620, now=T0, fetcher=fake) == 2
+    assert seen == [(["1", "2"], 1620)]                                  # 25 credits pay for two satellite records at 10
     assert vf.credits_used(T0) == 10 and vf.credits_used(T0 + timedelta(days=40)) == 0
-    assert vf.poll_once(w, "k", ["1"], 10, budget_left=9, now=T0, fetcher=fake) == 0 and len(seen) == 1   # nothing affordable: no HTTP call
+    assert vf.poll_once(w, "k", ["1"], 10, budget_left=9, interval=1620, now=T0, fetcher=fake) == 0 and len(seen) == 1   # nothing affordable: no HTTP call
 
 
 def test_error_object_and_unreadable_records_raise(db):
     w = FeedWriter(vf.SOURCE, vf.KIND)
     with pytest.raises(ValueError, match="VesselFinder error"):
-        vf.poll_once(w, "k", ["1"], 10, 100, now=T0, fetcher=lambda *a: {"error": "invalid key"})
+        vf.poll_once(w, "k", ["1"], 10, 100, 1620, now=T0, fetcher=lambda *a: {"error": "invalid key"})
     with pytest.raises(ValueError, match="none were readable"):
-        vf.poll_once(w, "k", ["1"], 10, 100, now=T0, fetcher=lambda *a: [{"AIS": {"FOO": 1}}])
+        vf.poll_once(w, "k", ["1"], 10, 100, 1620, now=T0, fetcher=lambda *a: [{"AIS": {"FOO": 1}}])
 
 
 def test_only_stale_colombo_bound_ships_are_asked_for(db, ingestor):

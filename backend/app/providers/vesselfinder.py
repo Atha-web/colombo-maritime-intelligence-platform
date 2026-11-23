@@ -83,7 +83,6 @@ def parse_vessels(payload: Any) -> list[PositionUpdate | StaticUpdate]:
         a, b, c, d = (_f(r.get(k)) for k in "ABCD")
         out.append(StaticUpdate(mmsi=mmsi, source=SOURCE, name=name, imo=imo if len(imo) == 7 and imo.isdigit() else None,
                                 callsign=(r.get("CALLSIGN") or "").strip() or None,
-                                ship_type=int(t) if (t := _f(r.get("TYPE"))) is not None else None,
                                 length_m=a + b if a is not None and b is not None else None,
                                 beam_m=c + d if c is not None and d is not None else None, draught_m=_f(r.get("DRAUGHT")),
                                 destination=(r.get("DESTINATION") or "").strip() or None,   # empty must not erase a known one
@@ -91,8 +90,9 @@ def parse_vessels(payload: Any) -> list[PositionUpdate | StaticUpdate]:
     return out
 
 
-def fetch(key: str, mmsis: list[str]) -> Any:
-    query = urllib.parse.urlencode({"userkey": key, "format": "json", "mmsi": ",".join(mmsis)})
+def fetch(key: str, mmsis: list[str], interval: int) -> Any:
+    """`interval` = oldest position (minutes) worth returning, so a ship with nothing new is not paid for again."""
+    query = urllib.parse.urlencode({"userkey": key, "format": "json", "mmsi": ",".join(mmsis), "interval": interval})
     with urllib.request.urlopen(urllib.request.Request(f"{URL}?{query}", headers={"Accept": "application/json"}), timeout=30) as resp:  # noqa: S310 - fixed https URL
         return json.loads(resp.read().decode("utf-8"))
 
@@ -117,14 +117,14 @@ def _spend(n: int, now: datetime) -> None:
         quota.spend(db, SOURCE, KIND, n, now)
 
 
-def poll_once(writer: FeedWriter, key: str, mmsis: list[str], sat_credits: int, budget_left: int,
+def poll_once(writer: FeedWriter, key: str, mmsis: list[str], sat_credits: int, budget_left: int, interval: int,
               now: datetime | None = None, fetcher=fetch) -> int:
     """Ask for as many of `mmsis` as the budget can pay for at the satellite price. Returns the number of updates submitted."""
     now = now or utcnow()
     mmsis = mmsis[:max(0, budget_left // sat_credits)]
     if not mmsis:
         return 0
-    payload = fetcher(key, mmsis)
+    payload = fetcher(key, mmsis, interval)
     records = records_of(payload)
     _spend(credits_for(records, sat_credits), now)
     updates = parse_vessels(payload)
@@ -148,7 +148,8 @@ async def run(stop: asyncio.Event, writer: FeedWriter) -> None:
         else:
             try:
                 ships = await asyncio.to_thread(targets, utcnow(), s.vesselfinder_stale_minutes, s.vesselfinder_max_ships)
-                n = await asyncio.to_thread(poll_once, writer, s.vesselfinder_key, ships, s.vesselfinder_sat_credits, left) if ships else 0
+                n = await asyncio.to_thread(poll_once, writer, s.vesselfinder_key, ships, s.vesselfinder_sat_credits, left,
+                                                       s.vesselfinder_poll_minutes + s.vesselfinder_stale_minutes) if ships else 0
                 log.info("VesselFinder poll: %d ship(s) asked, %d update(s)", len(ships), n)
                 if not ships:
                     writer.note_status("connected")

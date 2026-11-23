@@ -66,7 +66,7 @@ class Settings(BaseSettings):
     vesselfinder_poll_enabled: bool = False
     vesselfinder_poll_minutes: int = Field(1440, ge=60)
     vesselfinder_stale_minutes: int = Field(180, ge=10, description="Only ask for ships whose last position is older than this")
-    vesselfinder_max_ships: int = Field(15, ge=1, le=100)
+    vesselfinder_max_ships: int = Field(8, ge=1, le=100, description="Ships per poll; 8 daily satellite lookups use the default monthly budget")
     vesselfinder_sat_credits: int = Field(10, ge=1, description="Credits per satellite record (terrestrial records cost 1)")
     vesselfinder_monthly_budget: int = Field(2400, ge=1, description="Max credits per calendar month")
     marinetraffic_key: str = ""
