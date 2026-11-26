@@ -83,6 +83,11 @@ def _encoded_snapshot() -> str:
     return json.dumps({"type": "vessel_positions", **jsonable_encoder(map_cache.get(build_map_snapshot))})
 
 
+async def _until_disconnect(ws: WebSocket) -> None:
+    while (await ws.receive())["type"] != "websocket.disconnect":
+        pass  # viewers have nothing to say; anything they send is ignored
+
+
 @router.websocket("/ws/v1/vessels")
 async def vessel_stream(ws: WebSocket) -> None:
     """Read-only broadcast of the shared map snapshot. Clients fall back to polling /map if this fails."""
@@ -95,7 +100,11 @@ async def vessel_stream(ws: WebSocket) -> None:
     try:
         while True:
             await ws.send_text(await asyncio.to_thread(ws_cache.get, _encoded_snapshot))  # encoded once per refresh, not per viewer
-            await asyncio.sleep(PUSH_INTERVAL_S)
+            try:  # wait for the next push, but leave at once if the viewer does: it frees their per-address slot
+                await asyncio.wait_for(_until_disconnect(ws), timeout=PUSH_INTERVAL_S)
+                break
+            except TimeoutError:
+                pass
     except (WebSocketDisconnect, RuntimeError):
         pass
     except Exception:  # noqa: BLE001

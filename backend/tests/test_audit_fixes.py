@@ -43,7 +43,7 @@ def test_long_sheet_values_are_cut_to_their_columns():
 def test_only_a_recent_position_delays_a_scheduled_berthing(db, ingestor, age_hours, delayed):
     make_vessel(db, ingestor)
     move(db, ingestor, "636000001", 1.2, 103.8, T0 - timedelta(hours=age_hours), sog=14.0)  # off Singapore
-    scheduled = T0 + timedelta(hours=3)
+    scheduled = T0 + timedelta(hours=12)  # reachable even from the old position at full speed (about 10 h)
     apply(db, [entry(etb=scheduled)])
     lifecycle.run_cycle(db, now=T0)
     predicted = db.scalar(select(PortCall)).berth_time_predicted
@@ -172,3 +172,90 @@ def test_search_finds_a_ship_that_is_only_on_a_sheet(db):
     assert [(s["name"], s["berth_code"], s["label"]) for s in body["scheduled"]] == [("BAI CHAY BRIDGE", "CICT-01", "OFFICIAL PORT DATA")]
     missing = client.get("/api/v1/search?q=9463346").json()
     assert missing["scheduled"] == [] and "by name only" in missing["note"]
+
+
+def test_an_accepted_match_survives_reimport_after_the_position_ages(db, ingestor):
+    make_vessel(db, ingestor, destination="SINGAPORE")
+    move(db, ingestor, "636000001", 6.0, 78.0, T0)  # matched by nearness alone
+    sheet = [entry(etb=T0 + timedelta(days=5))]
+    apply(db, sheet)
+    apply(db, sheet, now=T0 + timedelta(days=4))
+    call = db.scalar(select(PortCall))
+    assert (call.status, call.off_sheet) == ("expected", False)
+    assert db.scalar(select(ScheduledCall)) is None
+
+
+def test_an_old_position_still_limits_how_soon_a_ship_can_berth(db, ingestor):
+    make_vessel(db, ingestor)
+    move(db, ingestor, "636000001", -34.8, 19.9, T0 - timedelta(minutes=61), sog=18.0)  # about 4400 nm away
+    apply(db, [entry(etb=T0 + timedelta(hours=3))])
+    lifecycle.run_cycle(db, now=T0)
+    call = db.scalar(select(PortCall))
+    floor = T0 + timedelta(days=9)  # 4400 nm at 20 kn
+    assert call.berth_time_predicted > floor and call.berth_time_lower > floor
+    assert call.eta_predicted is None or call.eta_predicted <= call.berth_time_predicted
+
+
+def test_an_old_estimate_that_contradicts_the_berthing_is_hidden_everywhere(db, ingestor):
+    from app.routers.vessels import vessel_detail
+    from app.services.ingest import utcnow
+
+    now = utcnow()
+    make_vessel(db, ingestor, now=now)
+    move(db, ingestor, "636000001", 1.2, 103.8, now - timedelta(days=5), sog=6.0)  # slow and 5 days old
+    apply(db, [entry(etb=now + timedelta(hours=3))], now=now)
+    lifecycle.run_cycle(db, now=now)
+    db.commit()
+    assert db.scalar(select(PortCall)).eta_predicted is None
+    assert vessel_detail("636000001", db).eta["available"] is False
+
+
+@pytest.mark.parametrize("matched", [False, True])
+def test_at_berth_expires_from_the_sheet_date_not_the_import(db, ingestor, matched):
+    row = entry(listed_at_berth=T0.date())
+    if matched:
+        make_vessel(db, ingestor)
+        move(db, ingestor, "636000001", 6.0, 78.0, T0)
+    later = T0 + timedelta(days=2)  # an already two-day-old sheet is imported (or re-imported after a restart)
+    apply(db, [row], now=later, source=slpa.CICT_SOURCE)
+    if matched:
+        call = db.scalar(select(PortCall))
+        assert _matched_listing(call, later) and _matched_listing(call, T0 + timedelta(days=3, hours=1)) is None
+    else:
+        slpa.promote_scheduled(db, now=later)
+        assert db.scalar(select(ScheduledCall)) is not None
+        slpa.promote_scheduled(db, now=T0 + timedelta(days=3, hours=1))
+        db.flush()
+        assert db.scalar(select(ScheduledCall)) is None
+
+
+def test_closing_live_connections_frees_the_slots_at_once():
+    import asyncio
+
+    from app.routers import system
+
+    class Viewer:
+        client = type("C", (), {"host": "203.0.113.7"})()
+        headers: dict = {}
+        accepted = False
+
+        async def accept(self):
+            self.accepted = True
+
+        async def close(self, code):
+            pass
+
+        async def send_text(self, text):
+            pass
+
+        async def receive(self):
+            return {"type": "websocket.disconnect"}
+
+    async def reload_nine_times():
+        viewers = [Viewer() for _ in range(system.MAX_WS_PER_IP + 1)]
+        for viewer in viewers:
+            await asyncio.wait_for(system.vessel_stream(viewer), timeout=5)  # far less than the push interval
+        return viewers
+
+    assert all(v.accepted for v in asyncio.run(reload_nine_times()))
+    assert system._ws_by_ip["203.0.113.7"] == 0

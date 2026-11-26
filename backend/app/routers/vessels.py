@@ -82,7 +82,12 @@ def vessel_detail(identifier: str = IDENT, db: Session = Depends(get_db)) -> Ves
             eta = {"available": False, "label": LABEL_ESTIMATE,
                    "reason": "No Colombo destination or port call is on record for this vessel, so no Colombo ETA is inferred."}
         else:
-            eta = eta_for_vessel(db, v, now).to_dict()
+            result = eta_for_vessel(db, v, now)
+            eta = result.to_dict()
+            berthing = call.berth_time_predicted if call and call.berth_time_scheduled else None
+            if result.available and result.stale and berthing and result.eta > berthing:  # same rule as the lifecycle
+                eta = {"available": False, "label": LABEL_ESTIMATE,
+                       "reason": "The last position is old and its estimate conflicts with the scheduled berthing."}
 
     return VesselDetail(
         **summary.model_dump(), callsign=v.callsign, ship_type=v.ship_type, length_m=v.length_m, beam_m=v.beam_m,

@@ -80,6 +80,12 @@ class ProgrammeRow:
     service: str | None
     listed_at_berth: date | None = None  # sheet date, for rows marked AT BERTH instead of a berthing time
 
+    @property
+    def listed_since(self) -> datetime | None:
+        """Start of the sheet's day: AT BERTH rows expire from the sheet's date, however often it is imported."""
+        d = self.listed_at_berth
+        return datetime(d.year, d.month, d.day, tzinfo=SLT).astimezone(timezone.utc) if d else None
+
     def __post_init__(self) -> None:  # PostgreSQL rejects text longer than its column, which would fail the whole import
         self.vessel = self.vessel[:120]
         self.berth, self.ref, self.service = ((x[:n] if x else x) for x, n in
@@ -292,8 +298,16 @@ def _match_vessel(db: Session, name: str, now: datetime | None = None) -> Vessel
     return ships[0] if len(ships) == 1 else None
 
 
-def _upsert_call(db: Session, v: Vessel, row: ProgrammeRow, now: datetime, source: str,
-                 listed_since: datetime | None = None) -> bool:
+def _accepted_match(db: Session, name: str, source: str) -> Vessel | None:
+    """The ship already matched to this sheet's entry. Evidence ages (no AIS near Colombo), so it is only needed once.
+    off_sheet is False only on matches made under the evidence rule: older ones are NULL, dropped ones True."""
+    ships = list(db.scalars(select(Vessel).join(PortCall, PortCall.vessel_id == Vessel.id).where(
+        Vessel.name_norm == name, PortCall.source == source, PortCall.off_sheet.is_(False),
+        PortCall.status.in_(ACTIVE)).limit(2)))
+    return ships[0] if len(ships) == 1 else None
+
+
+def _upsert_call(db: Session, v: Vessel, row: ProgrammeRow, now: datetime, source: str) -> bool:
     """Create or refresh the open Colombo call for a matched vessel. Returns True if a new call was opened."""
     v.colombo_bound, v.colombo_bound_basis = True, f"Port schedule: {source}"
     call = db.scalar(select(PortCall).where(PortCall.vessel_id == v.id, PortCall.status.in_(ACTIVE)))
@@ -309,7 +323,7 @@ def _upsert_call(db: Session, v: Vessel, row: ProgrammeRow, now: datetime, sourc
     call.berth_code = row.berth or call.berth_code
     call.terminal_name = SHEET_TERMINALS[source]
     call.off_sheet = False
-    call.sheet_at_berth_at = (listed_since or now) if row.listed_at_berth else None
+    call.sheet_at_berth_at = row.listed_since
     call.updated_at = now
     db.flush()
     return is_new
@@ -334,14 +348,11 @@ def apply_programme(db: Session, rows: list[ProgrammeRow], now: datetime | None 
     pending: dict[str, ProgrammeRow] = {}
     for row in rows:
         when = row.etb or row.eta
-        if when is None and row.listed_at_berth:
-            stale_row = row.listed_at_berth < (now - STALE_ROW).date()
-        else:
-            stale_row = when is None or when < now - STALE_ROW
-        if stale_row:
+        when = when or row.listed_since
+        if when is None or when < now - STALE_ROW:
             res.skipped += 1
             continue
-        v = _match_vessel(db, row.vessel, now)
+        v = _match_vessel(db, row.vessel, now) or _accepted_match(db, row.vessel, source)
         if v is None:
             res.unmatched.append(row.vessel)
             pending.setdefault(row.vessel, row)      # the first (soonest) row for a name wins
@@ -373,7 +384,9 @@ def apply_programme(db: Session, rows: list[ProgrammeRow], now: datetime | None 
     for name, row in pending.items():
         s = existing.pop(name, None) or ScheduledCall(name_norm=name, vessel_name=name, source=source, updated_at=now)
         s.source = source
-        s.eta, s.etb, s.berth_code, s.service, s.source_reference, s.updated_at = row.eta, row.etb, row.berth, row.service, row.ref, now
+        s.eta, s.etb, s.berth_code, s.service, s.source_reference = row.eta, row.etb, row.berth, row.service, row.ref
+        # With no times, updated_at is what the entry expires from: the sheet's date for AT BERTH rows.
+        s.updated_at = row.listed_since if row.eta is None and row.etb is None and row.listed_since else now
         db.add(s)
     for stale in existing.values():
         if stale.source == source:
@@ -388,15 +401,15 @@ def promote_scheduled(db: Session, now: datetime | None = None) -> int:
     now = now or utcnow()
     promoted = 0
     for s in list(db.scalars(select(ScheduledCall).where(ScheduledCall.source.in_(SHEET_TERMINALS)))):
-        if (s.etb or s.eta or s.updated_at) < now - STALE_ROW:  # no times = listed AT BERTH, aged from its import
+        if (s.etb or s.eta or s.updated_at) < now - STALE_ROW:  # no times = listed AT BERTH, aged from the sheet date
             db.delete(s)
             continue
         v = _match_vessel(db, s.name_norm, now)
         if v is None:
             continue
-        at_berth = s.updated_at.date() if s.etb is None and s.eta is None else None
+        at_berth = s.updated_at.astimezone(SLT).date() if s.etb is None and s.eta is None else None
         _upsert_call(db, v, ProgrammeRow(vessel=s.name_norm, eta=s.eta, etb=s.etb, berth=s.berth_code, ref=s.source_reference,
-                                         service=s.service, listed_at_berth=at_berth), now, s.source, s.updated_at)
+                                         service=s.service, listed_at_berth=at_berth), now, s.source)
         db.delete(s)
         promoted += 1
     db.flush()

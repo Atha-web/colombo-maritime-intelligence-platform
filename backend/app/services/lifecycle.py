@@ -229,9 +229,16 @@ def _predict(db: Session, v: Vessel, call: PortCall, now: datetime, dur_cache: d
             base = call.berth_time_scheduled + timedelta(hours=delay[0] if delay else 0.0)
             if eta_est.available and not eta_est.stale:  # an old position must not override the port's schedule
                 base = max(base, eta_est.eta + timedelta(hours=PILOTAGE_HOURS))
-            base = max(base, now + timedelta(minutes=45))
+            floor = now + timedelta(minutes=45)
+            if call.arrival_actual is None and v.position_at is not None:
+                floor = max(floor, eta_model.earliest_arrival(v.lat, v.lon, v.position_at) + timedelta(hours=PILOTAGE_HOURS))
+            base = max(base, floor)
             half = timedelta(hours=max(1.0, 0.25 * (base - now).total_seconds() / 3600))
-            est, lo, hi = base, max(base - half, now + timedelta(minutes=20)), base + half
+            est, lo, hi = base, max(base - half, now + timedelta(minutes=20), floor - timedelta(minutes=25)), base + half
+            if eta_est.available and eta_est.stale and eta_est.eta > est:  # old estimate contradicts the berthing: hide it
+                call.eta_predicted = call.eta_lower = call.eta_upper = None
+                methods = [m for m in methods if not m.startswith("ETA")]
+                eta_est = eta_model.EtaResult(available=False)
             berth_method = "slpa-etb-v1"
             berth_note = (f"Port-schedule berthing + median observed delay {delay[0]:+.1f} h over {delay[1]} calls" if delay
                           else "Port-schedule berthing (no delay history yet)")

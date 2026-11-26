@@ -51,6 +51,11 @@ class EtaResult:
         return d
 
 
+def earliest_arrival(lat: float, lon: float, position_at: datetime) -> datetime:
+    """No ship can be at Colombo before this, however old the position is."""
+    return position_at + timedelta(hours=route_distance_nm(lat, lon) / MAX_PLAUSIBLE_SPEED_KN)
+
+
 def predict_eta(lat: float, lon: float, sog: float | None, position_at: datetime, recent_sogs: list[float],
                 now: datetime, stale_after_minutes: int = 60, reported_eta: datetime | None = None) -> EtaResult:
     age_h = (now - position_at).total_seconds() / 3600
@@ -67,7 +72,7 @@ def predict_eta(lat: float, lon: float, sog: float | None, position_at: datetime
         # No speed to extrapolate (anchored or moored): use the crew's ETA, but only if the ship can still make it.
         if reported_eta is not None and reported_eta > now:
             dist = route_distance_nm(lat, lon)
-            earliest = max(now, position_at + timedelta(hours=dist / MAX_PLAUSIBLE_SPEED_KN))
+            earliest = max(now, earliest_arrival(lat, lon, position_at))
             if reported_eta >= earliest:
                 margin = max(timedelta(hours=12), (reported_eta - now) * 0.25)
                 base.available, base.method, base.confidence = True, REPORTED_METHOD, "low"
