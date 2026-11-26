@@ -4,7 +4,8 @@ import tempfile
 
 _tmp = tempfile.mkdtemp(prefix="cmi-test-")
 os.environ.update({
-    "DATABASE_URL": "sqlite:///" + _tmp.replace("\\", "/") + "/test.db",
+    # TEST_DATABASE_URL runs the suite on PostgreSQL (CI does). The tests drop every table: never point it at real data.
+    "DATABASE_URL": os.environ.get("TEST_DATABASE_URL") or "sqlite:///" + _tmp.replace("\\", "/") + "/test.db",
     "EMBEDDED_WORKER": "false",
     "FEED_MODE": "none",
     "APP_ENV": "test",

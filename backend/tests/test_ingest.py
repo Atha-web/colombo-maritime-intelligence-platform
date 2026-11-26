@@ -58,7 +58,7 @@ def test_history_writes_are_throttled_but_latest_is_always_current(db, ingestor)
 
 
 def test_schedule_binding_survives_ais_destination_updates(db, ingestor):
-    make_vessel(db, ingestor, destination="SINGAPORE")
+    make_vessel(db, ingestor, destination="GALLE")
     row = ProgrammeRow(vessel="TEST CARRIER", eta=T0 + timedelta(days=1), etb=None, berth="J1", ref="REF-1", service=None)
     assert apply_programme(db, [row], now=T0).imported == 1
     db.commit()
@@ -71,7 +71,7 @@ def test_schedule_binding_survives_ais_destination_updates(db, ingestor):
 
 def test_scheduled_berth_time_and_delay(db, ingestor):
     from app.services.presenters import berth_delay
-    make_vessel(db, ingestor, destination="SINGAPORE")
+    make_vessel(db, ingestor, destination="GALLE")
     etb = T0 + timedelta(days=1)
     apply_programme(db, [ProgrammeRow(vessel="TEST CARRIER", eta=etb - timedelta(hours=4), etb=etb, berth="J1", ref="R", service=None)], now=T0)
     db.commit()

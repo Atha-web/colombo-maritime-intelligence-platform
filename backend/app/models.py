@@ -106,7 +106,9 @@ class PortCall(Base):
     source: Mapped[str | None] = mapped_column(String(60))  # who opened the call
     source_reference: Mapped[str | None] = mapped_column(String(160))
     official: Mapped[bool] = mapped_column(Boolean, default=False)  # True when from an authorised schedule
-    prediction_method: Mapped[str | None] = mapped_column(String(80))
+    sheet_at_berth_at: Mapped[datetime | None] = mapped_column(UTCDateTime)  # when a sheet last listed it AT BERTH
+    off_sheet: Mapped[bool | None] = mapped_column(Boolean)  # True once its schedule sheet stops listing it
+    prediction_method: Mapped[str | None] = mapped_column(Text)
     confidence: Mapped[str | None] = mapped_column(String(12))  # low | medium | high
     opened_at: Mapped[datetime] = mapped_column(UTCDateTime)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime)

@@ -115,7 +115,10 @@ export type VesselDetail = VesselSummary & {
   labels: Record<string, string>;
 };
 
-export type SearchResponse = { query: string; kind: string; note: string | null; count: number; results: VesselSummary[] };
+export type SearchResponse = {
+  query: string; kind: string; note: string | null; count: number; results: VesselSummary[];
+  scheduled: ScheduledShip[]; // name matches known only from a berthing schedule
+};
 
 export type MapVessel = {
   imo: string | null;
@@ -190,19 +193,6 @@ export type Geofences = {
 
 export type AccuracyRow = { horizon: string; samples: number; mae_hours: number; bias_hours: number };
 export type Accuracy = { calls_evaluated: number; kinds: Record<string, AccuracyRow[]>; note: string };
-export type ModelStatus = {
-  deployed: boolean;
-  method: string;
-  completed_calls: number;
-  required_calls?: number;
-  reason?: string;
-  version?: string;
-  trained_at?: string;
-  calls?: number;
-  samples?: number;
-  metrics?: { holdout_samples: number; mae_baseline_h: number; mae_model_h: number; improvement: number; interval_coverage: number };
-};
-
 // ---- Berth monitor and analytics (backend/app/routers/insights.py) ----
 export type Envelope = { as_of: string; data_age_seconds: number | null; sources: string[] };
 export type BerthMonitor = Envelope & {
@@ -234,7 +224,7 @@ export type ScheduledShip = {
   service: string | null;
   reference: string | null;
   source: string;
-  status: "awaiting_ais";
+  status: "awaiting_ais" | "matched";
   label: string;
 };
 export type ScheduledResponse = Envelope & { count: number; ships: ScheduledShip[]; note: string };

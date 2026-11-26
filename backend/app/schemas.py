@@ -125,6 +125,7 @@ class SearchResponse(BaseModel):
     note: str | None = None
     count: int
     results: list[VesselSummary]
+    scheduled: list[dict] = []  # name matches on a berthing schedule with no tracked ship yet; not counted above
 
 
 class MapVessel(BaseModel):

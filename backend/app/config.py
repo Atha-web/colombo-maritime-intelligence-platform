@@ -41,19 +41,6 @@ class Settings(BaseSettings):
     lifecycle_interval_s: int = Field(30, ge=5)
     stationary_dwell_minutes: int = Field(10, ge=0, description="Stationary time before anchorage/berth is inferred")
 
-    # Learned ETA model (app/ml). Retrains from completed Colombo calls; 0 disables scheduled retraining.
-    model_dir: str = "./data/models"
-    ml_min_calls: int = Field(30, ge=5)
-    ml_retrain_hours: int = Field(24, ge=0)
-
-    # VesselAPI (https://vesselapi.com): optional regional AIS poller (terrestrial). Off by default: it covers only a small box. The free plan allows 150 calls a month,
-    # so polling is budgeted (see app/providers/vesselapi.py). Showing its data publicly needs VesselAPI's consent.
-    vesselapi_key: str = ""
-    vesselapi_poll_enabled: bool = False  # set true to poll vesselapi_bbox with the key above
-    vesselapi_bbox: str = ""  # lonLeft,latBottom,lonRight,latTop (span limit 4 degrees). Empty = no area is polled; there is no default box
-    vesselapi_poll_minutes: int = Field(310, ge=15)
-    vesselapi_monthly_budget: int = Field(140, ge=1, description="Max API calls per calendar month (free plan = 150)")
-    # MarineTraffic (PAID, credit-based): returns the ships in your MarineTraffic fleet. Off by default; polling is budgeted.
     # Kpler container logistics (PAID annual subscription): upcoming vessel calls at Colombo. Off by default; budgeted.
     kpler_api_key: str = ""
     kpler_poll_enabled: bool = False
@@ -76,14 +63,9 @@ class Settings(BaseSettings):
     marinetraffic_poll_minutes: int = Field(1440, ge=15, le=1440)  # also the look-back window, max 24 h
     marinetraffic_monthly_budget: int = Field(30, ge=1, description="Max API calls per calendar month (pages count)")
     marinetraffic_max_pages: int = Field(1, ge=1, le=10, description="Pages of 1000 positions per poll (area/fleet)")
-    vesselapi_max_pages: int = Field(1, ge=1, le=10, description="Pages of up to 50 vessels fetched per poll")
 
-    # SLPA Berthing Programme (scheduled berth times). Either drop the exported CSV into slpa_watch_dir, or set
-    # slpa_programme_url + slpa_user_agent to fetch it (robots.txt is always honoured; polling is >= 30 min).
+    # Berthing sheets (scheduled berth times): copy the exported files into this folder.
     slpa_watch_dir: str = "./data/slpa"
-    slpa_programme_url: str = ""
-    slpa_user_agent: str = ""
-    slpa_poll_minutes: int = Field(30, ge=30)
 
     # Public API protection (per client IP). Put a CDN/reverse-proxy limit in front for production.
     rate_limit_per_minute: int = Field(240, ge=1)

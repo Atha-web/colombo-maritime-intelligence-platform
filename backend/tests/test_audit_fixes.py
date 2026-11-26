@@ -1,0 +1,174 @@
+"""Regressions for audit findings: PostgreSQL widening, stale ETA vs schedule, name matching, proxy address, sheet listing."""
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import inspect, select, text
+from starlette.requests import Request
+
+from app.config import get_settings
+from app.db import engine, init_db
+from app.middleware import client_ip
+from app.models import PortCall, ScheduledCall, Vessel
+from app.routers.insights import _matched_listing
+from app.services import lifecycle, slpa
+
+from .conftest import T0, make_vessel, move
+
+
+def entry(name="TEST CARRIER", **kw):
+    values = {"eta": None, "etb": None, "berth": None, "ref": None, "service": None} | kw
+    return slpa.ProgrammeRow(vessel=name, **values)
+
+
+def apply(db, rows, now=T0, source=slpa.SOURCE):
+    slpa.apply_programme(db, rows, now=now, source=source)
+    db.commit()
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="SQLite ignores string lengths")
+def test_existing_postgres_column_is_widened(db):
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE port_calls ALTER COLUMN prediction_method TYPE VARCHAR(80)"))
+    init_db()
+    column = next(c for c in inspect(engine).get_columns("port_calls") if c["name"] == "prediction_method")
+    assert getattr(column["type"], "length", None) is None
+
+
+def test_long_sheet_values_are_cut_to_their_columns():
+    row = entry(berth="B" * 99, ref="R" * 200, service="S" * 99)
+    assert (len(row.berth), len(row.ref), len(row.service)) == (60, 160, 80)
+
+
+@pytest.mark.parametrize("age_hours, delayed", [(0, True), (72, False)])
+def test_only_a_recent_position_delays_a_scheduled_berthing(db, ingestor, age_hours, delayed):
+    make_vessel(db, ingestor)
+    move(db, ingestor, "636000001", 1.2, 103.8, T0 - timedelta(hours=age_hours), sog=14.0)  # off Singapore
+    scheduled = T0 + timedelta(hours=3)
+    apply(db, [entry(etb=scheduled)])
+    lifecycle.run_cycle(db, now=T0)
+    predicted = db.scalar(select(PortCall)).berth_time_predicted
+    assert (predicted > scheduled + timedelta(days=2)) if delayed else (predicted == scheduled)
+
+
+def test_a_name_alone_does_not_match_a_ship(db, ingestor):
+    make_vessel(db, ingestor, destination="ROTTERDAM")
+    move(db, ingestor, "636000001", 52.0, 3.0, T0)
+    apply(db, [entry(eta=T0 + timedelta(hours=5))])
+    assert db.scalar(select(PortCall)) is None and db.scalar(select(ScheduledCall)) is not None
+
+
+def test_an_earlier_name_only_match_is_undone(db, ingestor):
+    make_vessel(db, ingestor, destination="ROTTERDAM")
+    move(db, ingestor, "636000001", 52.0, 3.0, T0)
+    v = db.scalar(select(Vessel))
+    v.colombo_bound, v.colombo_bound_basis = True, f"Port schedule: {slpa.SOURCE}"
+    db.add(PortCall(vessel_id=v.id, status="expected", source=slpa.SOURCE, official=True, opened_at=T0, updated_at=T0))
+    db.commit()
+    apply(db, [entry(eta=T0 + timedelta(hours=5))])
+    assert db.scalar(select(PortCall)).status == "cancelled" and not db.scalar(select(Vessel)).colombo_bound
+
+
+def test_cancelled_schedule_call_is_released_and_not_reopened(db, ingestor):
+    make_vessel(db, ingestor, destination="ROTTERDAM")
+    move(db, ingestor, "636000001", 6.0, 78.0, T0)  # near Colombo, so it matches
+    apply(db, [entry(eta=T0 + timedelta(hours=5))])
+    lifecycle.run_cycle(db, now=T0 + timedelta(hours=75))  # silent, but the sheet entry is still current
+    assert db.scalar(select(PortCall)).status == "expected"
+    for day in range(6, 40, 2):
+        lifecycle.run_cycle(db, now=T0 + timedelta(days=day))
+        db.commit()
+    assert [c.status for c in db.scalars(select(PortCall))] == ["cancelled"]
+    assert not db.scalar(select(Vessel)).colombo_bound
+
+
+@pytest.mark.parametrize("promoted", [False, True])
+def test_matched_ship_listed_at_berth_stays_on_the_sheet_list(db, ingestor, promoted):
+    row = entry(listed_at_berth=T0.date())
+    if promoted:  # on the sheet first, seen by AIS afterwards
+        apply(db, [row], source=slpa.CICT_SOURCE)
+    make_vessel(db, ingestor)
+    move(db, ingestor, "636000001", 6.0, 78.0, T0)
+    if promoted:
+        slpa.promote_scheduled(db, now=T0)
+    else:
+        apply(db, [row], source=slpa.CICT_SOURCE)
+    db.commit()
+    call = db.scalar(select(PortCall))
+    listing = _matched_listing(call, T0 + timedelta(hours=1))
+    assert listing["status"] == "matched" and listing["scheduled_berth"] is None and listing["eta"] is None
+    assert _matched_listing(call, T0 + timedelta(days=4)) is None
+    apply(db, [entry("SOMEONE ELSE", eta=T0)], source=slpa.CICT_SOURCE)  # gone from the newer sheet
+    assert db.scalar(select(PortCall)).off_sheet
+
+
+def test_berth_monitor_shows_a_matched_ship_under_its_terminal(db, ingestor):
+    from app.routers.insights import berth_monitor
+    from app.services.ingest import utcnow
+
+    now = utcnow()
+    make_vessel(db, ingestor, now=now)
+    move(db, ingestor, "636000001", 6.0, 78.0, now)
+    apply(db, [entry(eta=now - timedelta(hours=2))], now=now, source=slpa.SAGT_SOURCE)
+    sagt = next(t for t in berth_monitor(db)["terminals"] if t["name"] == slpa.TERMINALS["SAGT"])
+    assert [x["name"] for x in sagt["listed"]] == ["TEST CARRIER"] and sagt["count"] == 0
+
+
+def test_visitor_cannot_fake_the_rate_limit_address(monkeypatch):
+    monkeypatch.setattr(get_settings(), "trust_proxy_headers", True)
+    request = Request({"type": "http", "headers": [(b"x-forwarded-for", b"1.2.3.4, 203.0.113.9")], "client": ("127.0.0.1", 1)})
+    assert client_ip(request) == "203.0.113.9"
+
+
+def test_a_ship_dropped_from_its_sheet_loses_the_sheet_details(db, ingestor):
+    make_vessel(db, ingestor, destination="GALLE")
+    row = entry(eta=T0 + timedelta(hours=5), etb=T0 + timedelta(hours=8), berth="2MS", ref="R1")
+    apply(db, [row])
+    apply(db, [])  # an empty sheet (bad export) changes no visit
+    assert db.scalar(select(PortCall)).official
+    apply(db, [entry("SOMEONE ELSE", eta=T0)])
+    call = db.scalar(select(PortCall))
+    assert (call.official, call.source, call.berth_time_scheduled, call.berth_code, call.terminal_name, call.eta_reported) == (
+        False, "AIS inference", None, None, None, None)
+    assert not db.scalar(select(Vessel)).colombo_bound
+
+
+def test_a_berthed_ship_keeps_its_details_when_dropped(db, ingestor):
+    make_vessel(db, ingestor)
+    apply(db, [entry(etb=T0, berth="2MS")])
+    db.scalar(select(PortCall)).status = "berthed"
+    db.commit()
+    apply(db, [entry("SOMEONE ELSE", eta=T0)])
+    assert db.scalar(select(PortCall)).berth_code == "2MS"
+
+
+def test_a_failed_save_is_retried_and_does_not_block_other_sheets(db, tmp_path, monkeypatch):
+    (tmp_path / "jct.csv").write_text("Date,ETA,ETB,B/No,Vessel\n2026-11-19,1200 19/11,1300 19/11,2MS,JCT SHIP\n", encoding="utf-8")
+    day = T0.strftime("%d-%b-%Y").upper()
+    (tmp_path / "sagt.csv").write_text(f"ETA,ATA,ATD,Ship Name\n{day} 05:00,,,SAGT SHIP\n", encoding="utf-8")
+    real = slpa.apply_programme
+
+    def flaky(db_, rows, **kw):
+        if kw["source"] == slpa.SOURCE:
+            raise RuntimeError("database is locked")
+        return real(db_, rows, **kw)
+
+    slpa._seen_mtime.clear()
+    monkeypatch.setattr(slpa, "apply_programme", flaky)
+    assert set(slpa.sync(db, watch_dir=str(tmp_path), now=T0)) == {slpa.SAGT_SOURCE}
+    monkeypatch.setattr(slpa, "apply_programme", real)
+    assert set(slpa.sync(db, watch_dir=str(tmp_path), now=T0)) == {slpa.SOURCE}  # same file, retried
+    assert {s.name_norm for s in db.scalars(select(ScheduledCall))} == {"JCT SHIP", "SAGT SHIP"}
+
+
+def test_search_finds_a_ship_that_is_only_on_a_sheet(db):
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    apply(db, [entry("BAI CHAY BRIDGE", etb=T0, berth="CICT-01")], source=slpa.CICT_SOURCE)
+    client = TestClient(app)
+    body = client.get("/api/v1/search?q=chay bridge").json()
+    assert (body["count"], body["note"]) == (0, None)
+    assert [(s["name"], s["berth_code"], s["label"]) for s in body["scheduled"]] == [("BAI CHAY BRIDGE", "CICT-01", "OFFICIAL PORT DATA")]
+    missing = client.get("/api/v1/search?q=9463346").json()
+    assert missing["scheduled"] == [] and "by name only" in missing["note"]

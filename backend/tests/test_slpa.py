@@ -52,13 +52,6 @@ def test_berth_prediction_uses_schedule_and_never_precedes_it(db, ingestor):
     assert call.berth_time_lower < call.berth_time_predicted < call.berth_time_upper
 
 
-def test_robots_block_is_honoured(monkeypatch, db):
-    import pytest
-    monkeypatch.setattr(slpa, "_robots_allows", lambda url, agent: False)
-    with pytest.raises(slpa.RobotsDisallowed):
-        slpa.fetch_programme("https://www.slpa.lk/berthing-programme/", "MyBot/1.0")
-
-
 def test_unmatched_ships_become_awaiting_ais_then_are_promoted_when_seen(db, ingestor):
     from app.models import ScheduledCall
     from app.services.slpa import promote_scheduled
@@ -66,7 +59,7 @@ def test_unmatched_ships_become_awaiting_ais_then_are_promoted_when_seen(db, ing
     db.commit()
     assert res.awaiting == 2 and db.scalar(select(PortCall)) is None
     assert {s.name_norm for s in db.scalars(select(ScheduledCall))} == {"TEST CARRIER", "NOT SEEN YET"}
-    make_vessel(db, ingestor, destination="SINGAPORE")                  # AIS now reports TEST CARRIER
+    make_vessel(db, ingestor, destination="GALLE")                  # AIS now reports TEST CARRIER
     assert promote_scheduled(db, now=T0) == 1
     db.commit()
     call = db.scalar(select(PortCall))
@@ -116,13 +109,6 @@ def test_sri_lanka_ship_is_found_among_many_with_the_same_name(db):
                       position_at=T0 + timedelta(hours=i), lk_port="Colombo" if i == 0 else None))   # the bound one is the oldest
     db.flush()
     assert slpa._match_vessel(db, "SEA STAR").mmsi == "636000100"
-
-
-def test_fetch_refuses_redirects():
-    import urllib.request
-    handler = slpa._NoRedirect()
-    req = urllib.request.Request("https://example.org/a")
-    assert handler.redirect_request(req, None, 302, "Found", {}, "https://other.example/b") is None
 
 
 def test_terminal_for_berth_codes():

@@ -24,7 +24,8 @@ def payload(next_url=None, names=("KNOWN ONE", "NEW SHIP")):
 
 
 def add_vessel(db, name="KNOWN ONE", imo="9074729", mmsi="636000321"):
-    v = Vessel(mmsi=mmsi, imo=imo, name=name, name_norm=name, is_commercial=True, created_at=T0, updated_at=T0, position_at=T0)
+    v = Vessel(mmsi=mmsi, imo=imo, name=name, name_norm=name, is_commercial=True, created_at=T0, updated_at=T0, position_at=T0,
+               lk_port="Galle")  # schedule name matching needs evidence besides the name
     db.add(v)
     db.flush()
     return v

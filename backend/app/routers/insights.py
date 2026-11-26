@@ -16,6 +16,7 @@ from app.models import DataSource, PortCall, ScheduledCall, Vessel
 from app.routers.port import FAR_FUTURE, _load_calls, accuracy
 from app.services.durations import MIN_SAMPLES
 from app.services.ingest import utcnow
+from app.services.lifecycle import SCHEDULE_GRACE
 from app.services.presenters import port_call_out
 from app.services.slpa import SAGT_SOURCE, SHEET_TERMINALS, TERMINALS, terminal_for
 
@@ -36,6 +37,22 @@ def _scheduled_out(s: ScheduledCall) -> dict:
             "terminal_name": SHEET_TERMINALS.get(s.source) or terminal_for(s.berth_code), "service": s.service,
             "reference": s.source_reference, "source": s.source, "status": "awaiting_ais",
             "label": "OFFICIAL PORT DATA" if s.source in SHEET_TERMINALS else "PROVIDER ESTIMATE"}
+
+
+def _matched_listing(c: PortCall, now: datetime) -> dict | None:
+    """A matched ship's sheet entry, shaped like a waiting one, if the sheet has it at berth or its time has passed."""
+    def due(t: datetime | None) -> bool:
+        return t is not None and now - SCHEDULE_GRACE <= t <= now
+
+    at_berth = due(c.sheet_at_berth_at)
+    berth_due = not at_berth and due(c.berth_time_scheduled)
+    arrival_due = not at_berth and c.source == SAGT_SOURCE and due(c.eta_reported)  # SAGT gives no berthing time
+    if not (at_berth or berth_due or arrival_due):
+        return None
+    return {"name": c.vessel.name, "eta": c.eta_reported if arrival_due else None,
+            "scheduled_berth": c.berth_time_scheduled if berth_due else None, "berth_code": c.berth_code,
+            "terminal_name": c.terminal_name, "service": None, "reference": c.source_reference, "source": c.source,
+            "status": "matched", "label": "OFFICIAL PORT DATA"}
 
 
 @router.get("/berth-monitor", summary="Occupancy by terminal, anchorage queue and upcoming berthings")
@@ -60,6 +77,12 @@ def berth_monitor(db: Session = Depends(get_db)) -> dict:
             listed[out["terminal_name"] or UNASSIGNED].append(out)
         elif now - timedelta(hours=12) <= (x.etb or x.eta) <= horizon:
             awaiting.append(x)
+    # Ships AIS has matched leave the waiting list, so take their sheet entry from the port call.
+    # Berthed and departing calls are excluded: they already show as alongside.
+    for c in db.scalars(select(PortCall).where(PortCall.source.in_(SHEET_TERMINALS), PortCall.off_sheet.is_not(True),
+                                               PortCall.status.in_(("expected", "approaching", "anchorage")))):
+        if entry := _matched_listing(c, now):
+            listed[entry["terminal_name"] or UNASSIGNED].append(entry)
     terminals = [{"name": name, "count": len(cs), "listed": listed.get(name, []),
                   "vessels": [port_call_out(c, now) for c in sorted(cs, key=lambda c: c.berth_time_actual or FAR_FUTURE)]}
                  for name, cs in sorted(by_terminal.items(), key=lambda kv: kv[0] == UNASSIGNED)]

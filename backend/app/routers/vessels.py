@@ -11,7 +11,8 @@ from app.classify import normalize_name
 from app.db import get_db
 from app.deps import active_call_status, current_call, identifier_kind, map_vessel_filter, resolve_vessel
 from app.services.eta_service import eta_for_vessel
-from app.models import Position, Vessel
+from app.models import Position, ScheduledCall, Vessel
+from app.routers.insights import _scheduled_out
 from app.schemas import (LABEL_AIS, LABEL_ESTIMATE, LABEL_INFERRED, LABEL_OFFICIAL, SearchResponse,
                          VesselDetail)
 from app.services.ingest import utcnow
@@ -34,6 +35,7 @@ def search(q: str = Query(min_length=2, max_length=40, description="Vessel name 
     kind = identifier_kind(q)
     stmt = select(Vessel).where(*map_vessel_filter())  # same visibility as the map
     note = None
+    scheduled: list[ScheduledCall] = []
     if kind == "imo":
         stmt = stmt.where(Vessel.imo == q)
     elif kind == "mmsi":
@@ -45,20 +47,25 @@ def search(q: str = Query(min_length=2, max_length=40, description="Vessel name 
         for token in norm.split()[:6]:
             stmt = stmt.where(Vessel.name_norm.contains(token, autoescape=True))
         stmt = stmt.order_by(rank)
+        waiting = select(ScheduledCall)
+        for token in norm.split()[:6]:
+            waiting = waiting.where(ScheduledCall.name_norm.contains(token, autoescape=True))
+        scheduled = list(db.scalars(waiting.order_by(ScheduledCall.name_norm).limit(limit)))
     rows = db.scalars(stmt.order_by(Vessel.position_at.desc().nulls_last()).limit(limit)).all()
     now = utcnow()
     calls = active_call_status(db, [v.id for v in rows])
-    if not rows:
+    if not rows and not scheduled:
         known = db.scalar(select(func.count(Vessel.id)).where(*map_vessel_filter())) or 0
         latest = db.scalar(select(func.max(Vessel.position_at)).where(*map_vessel_filter()))
         seen = (f"This platform has seen {known} vessel{'' if known == 1 else 's'} so far"
                 + (f", the latest position {fmt_age(now - latest)} ago" if latest else "") + ". ")
         hint = ("Try the vessel's IMO or MMSI number, or a shorter part of the name. "
                 if kind == "name" else "Check the number for typos. ")
-        note = ("No vessel matched. " + seen + hint + "Only vessels reported by the live AIS feed can be found; "
-                "searching the whole world needs a licensed vessel catalogue.")
+        note = ("No vessel matched. " + seen + hint + "Searches cover vessels reported by the live AIS feed, plus ships "
+                "on an imported berthing schedule by name only. Searching the whole world needs a licensed vessel catalogue.")
     return SearchResponse(query=q, kind=kind, note=note, count=len(rows),
-                          results=[vessel_summary(v, now, calls.get(v.id)) for v in rows])
+                          results=[vessel_summary(v, now, calls.get(v.id)) for v in rows],
+                          scheduled=[_scheduled_out(s) for s in scheduled])
 
 
 @router.get("/vessels/{identifier}", response_model=VesselDetail, summary="Vessel profile, position, Colombo call and ETA")

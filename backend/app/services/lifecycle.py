@@ -33,6 +33,7 @@ TERMINAL = ("departed", "cancelled")
 ANCHOR_SOG_KN = 1.5      # anchored vessels swing/drift
 BERTH_SOG_KN = 0.8
 REOPEN_GUARD = timedelta(hours=72)
+SCHEDULE_GRACE = timedelta(hours=72)  # a sheet entry stays current this long after its time
 LOST_CONTACT = timedelta(hours=72)
 GAP_LOST_CONTACT = timedelta(days=10)  # ships last seen >300 nm out are assumed to be crossing a coverage gap
 DEPARTING_LOST = timedelta(hours=6)
@@ -76,6 +77,18 @@ def _movement_start(db: Session, v: Vessel) -> datetime:
     return v.position_at
 
 
+def release_schedule_binding(v: Vessel) -> None:
+    """Visit over or cancelled: drop a schedule-derived Colombo mark. A new sheet row or AIS destination re-marks it."""
+    if (v.colombo_bound_basis or "").startswith("Port schedule"):
+        v.colombo_bound, v.colombo_bound_basis = False, None
+
+
+def cancel_call(call: PortCall, now: datetime, detail: str) -> None:
+    _close(call, "cancelled", now)
+    _add_event(call, "cancelled", now, now, detail=detail)
+    release_schedule_binding(call.vessel)
+
+
 def _close(call: PortCall, status: str, now: datetime) -> None:
     call.status, call.closed_at, call.stationary_since = status, now, None
     call.eta_predicted = call.eta_lower = call.eta_upper = None
@@ -95,7 +108,10 @@ def _advance(db: Session, v: Vessel, call: PortCall, now: datetime, dwell: timed
     # Contact loss.
     age = now - obs
     limit = GAP_LOST_CONTACT if route_distance_nm(v.lat, v.lon) >= 300 else LOST_CONTACT
-    if status in ("expected", "approaching") and age > limit:
+    due = call.berth_time_scheduled or call.eta_reported
+    on_schedule = call.official and not call.off_sheet and any(
+        t is not None and t > now - SCHEDULE_GRACE for t in (due, call.sheet_at_berth_at))
+    if status in ("expected", "approaching") and age > limit and not on_schedule:  # no AIS is normal near Colombo
         _close(call, "cancelled", now)
         _add_event(call, "lost_contact", now, now, detail="No position received for an extended period")
         return
@@ -211,7 +227,7 @@ def _predict(db: Session, v: Vessel, call: PortCall, now: datetime, dur_cache: d
             # than physically possible (predicted arrival + pilotage) or than "soon".
             delay = observed_schedule_delay(db, v.category, dur_cache)
             base = call.berth_time_scheduled + timedelta(hours=delay[0] if delay else 0.0)
-            if eta_est.available:
+            if eta_est.available and not eta_est.stale:  # an old position must not override the port's schedule
                 base = max(base, eta_est.eta + timedelta(hours=PILOTAGE_HOURS))
             base = max(base, now + timedelta(minutes=45))
             half = timedelta(hours=max(1.0, 0.25 * (base - now).total_seconds() / 3600))
@@ -295,8 +311,8 @@ def run_cycle(db: Session, now: datetime | None = None) -> dict[str, int]:
             db.flush()
             opened += 1
         _advance(db, v, call, now, dwell)
-        if call.status == "departed" and (v.colombo_bound_basis or "").startswith("Port schedule"):
-            v.colombo_bound, v.colombo_bound_basis = False, None  # visit over; a new schedule row or AIS destination re-marks it
+        if call.status in TERMINAL:
+            release_schedule_binding(v)
         if is_new and zone != "outside":
             # We only started watching after the vessel was already here, so event times are lower bounds.
             for e in call.events:

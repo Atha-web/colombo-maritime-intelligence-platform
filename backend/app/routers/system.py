@@ -60,24 +60,6 @@ def meta() -> dict:
     }
 
 
-@router.get("/api/v1/model", tags=["system"], summary="Status of the learned ETA model")
-def model_status(db: Session = Depends(get_db)) -> dict:
-    from sqlalchemy import func
-
-    from app.ml.serve import model_info
-    from app.models import PortCall
-
-    s = get_settings()
-    done = db.scalar(select(func.count(PortCall.id)).where(PortCall.arrival_actual.is_not(None),
-                                                          PortCall.status.in_(("anchorage", "berthed", "departing", "departed")))) or 0
-    info = model_info()
-    if info:
-        return {"deployed": True, "method": f"gbm-eta-{info['version']}", **info, "completed_calls": done}
-    return {"deployed": False, "method": "route-aware-distance-speed-v1", "completed_calls": done, "required_calls": s.ml_min_calls,
-            "reason": f"Using the physical baseline. A learned model is trained automatically once {s.ml_min_calls} completed "
-                      f"Colombo calls are recorded ({done} so far) and only deployed if it beats the baseline on held-out voyages."}
-
-
 @router.get("/api/v1/sources", tags=["system"], summary="High-level data-source health")
 def sources(db: Session = Depends(get_db)) -> dict:
     now = utcnow()
@@ -93,7 +75,7 @@ def sources(db: Session = Depends(get_db)) -> dict:
 # ---------------------------------------------------------------- WebSocket
 _ws_by_ip: dict[str, int] = defaultdict(int)
 MAX_WS_PER_IP = 8
-PUSH_INTERVAL_S = 5
+PUSH_INTERVAL_S = 30  # each update is ~100 KB compressed per viewer; this sets most of the hosting traffic
 ws_cache = TTLCache(ttl_s=PUSH_INTERVAL_S - 0.5)
 
 

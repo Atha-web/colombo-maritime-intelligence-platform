@@ -25,7 +25,7 @@ def client_ip(request: Request) -> str:
     fwd = request.headers.get("x-forwarded-for")
     if get_settings().trust_proxy_headers:
         if fwd:
-            return fwd.split(",")[0].strip()
+            return fwd.split(",")[-1].strip()  # the entry our proxy added; earlier ones come from the visitor
     elif fwd and not _warned_proxy:
         _warned_proxy = True
         log.warning("X-Forwarded-For seen but TRUST_PROXY_HEADERS is off: all visitors share the proxy's rate limit")

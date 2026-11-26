@@ -30,8 +30,7 @@ def _ensure_sources() -> None:
             if db.get(DataSource, "AISstream") is None:
                 record_source(db, "AISstream", "ais_stream", status="connecting" if s.aisstream_api_key else "not_configured")
         # A poller that isn't running must not look healthy: show leftover rows of switched-off sources as not configured.
-        for name, running in (("VesselAPI", bool(s.vesselapi_key and s.vesselapi_poll_enabled)),
-                              ("MarineTraffic", bool(s.marinetraffic_key and s.marinetraffic_poll_enabled)),
+        for name, running in (("MarineTraffic", bool(s.marinetraffic_key and s.marinetraffic_poll_enabled)),
                               ("VesselFinder", bool(s.vesselfinder_key and s.vesselfinder_poll_enabled)),
                               (kpler.SOURCE, bool(s.kpler_api_key and s.kpler_poll_enabled))):
             row = db.get(DataSource, name)
@@ -39,9 +38,10 @@ def _ensure_sources() -> None:
                 row.status = "not_configured"
         if db.get(DataSource, slpa.SOURCE) is None:
             record_source(db, slpa.SOURCE, "port_schedule", status="not_configured")
-        stale = db.get(DataSource, "SLPA schedule import")   # row of the removed CSV importer
-        if stale is not None:
-            db.delete(stale)
+        for removed in ("SLPA schedule import", "VesselAPI"):   # rows of removed sources
+            stale = db.get(DataSource, removed)
+            if stale is not None:
+                db.delete(stale)
 
 
 def _backfill_lk_port() -> None:
@@ -93,36 +93,22 @@ async def _lifecycle_loop(stop: asyncio.Event) -> None:
             pass
 
 
-def _slpa_sync(allow_fetch: bool) -> None:
-    """One SLPA pass. The watch folder is checked every time; the website only when `allow_fetch` (rate-limited)."""
-    s = get_settings()
-    url = s.slpa_programme_url if allow_fetch else ""
+def _slpa_sync() -> None:
+    """One pass over the berthing-sheet watch folder."""
     try:
         with session_scope() as db:
-            res = slpa.sync(db, watch_dir=s.slpa_watch_dir, url=url, agent=s.slpa_user_agent)
+            res = slpa.sync(db, watch_dir=get_settings().slpa_watch_dir)
         for name, r in res.items():
             log.info("%s: rows=%d new=%d updated=%d unmatched=%d", name, r.rows, r.imported, r.updated, len(r.unmatched))
-    except slpa.RobotsDisallowed as exc:
-        log.warning("SLPA fetch skipped: %s", exc)
-        with session_scope() as db:
-            record_source(db, slpa.SOURCE, "port_schedule", error=str(exc), status="blocked_by_robots")
-    except Exception as exc:  # noqa: BLE001
-        log.exception("SLPA programme sync failed")
-        with session_scope() as db:
-            record_source(db, slpa.SOURCE, "port_schedule", error=f"{type(exc).__name__}: {exc}")
+    except Exception:  # noqa: BLE001
+        log.exception("Berthing sheet sync failed")
 
 
 async def _slpa_loop(stop: asyncio.Event) -> None:
-    s = get_settings()
-    if not (s.slpa_watch_dir or (s.slpa_programme_url and s.slpa_user_agent)):
+    if not get_settings().slpa_watch_dir:
         return
-    loop = asyncio.get_running_loop()
-    next_fetch = 0.0
     while not stop.is_set():
-        fetch_due = loop.time() >= next_fetch
-        if fetch_due:
-            next_fetch = loop.time() + s.slpa_poll_minutes * 60
-        await asyncio.to_thread(_slpa_sync, fetch_due)
+        await asyncio.to_thread(_slpa_sync)
         try:
             await asyncio.wait_for(stop.wait(), timeout=60)
         except TimeoutError:
@@ -154,35 +140,11 @@ async def _kpler_loop(stop: asyncio.Event) -> None:
             pass
 
 
-def _retrain() -> None:
-    from app.db import SessionLocal
-    from app.ml import train
-
-    with SessionLocal() as db:
-        res = train.train(db)
-    log.info("ETA model retrain: deployed=%s reason=%s calls=%s samples=%s", res.deployed, res.reason, res.calls, res.samples)
-
-
-async def _retrain_loop(stop: asyncio.Event) -> None:
-    hours = get_settings().ml_retrain_hours
-    if hours <= 0:
-        return
-    while not stop.is_set():
-        try:
-            await asyncio.wait_for(stop.wait(), timeout=hours * 3600)
-        except TimeoutError:
-            try:
-                await asyncio.to_thread(_retrain)
-            except Exception:  # noqa: BLE001
-                log.exception("ETA model retrain failed")
-
-
 async def run_runtime(stop: asyncio.Event) -> None:
     s = get_settings()
     await asyncio.to_thread(_ensure_sources)
     await asyncio.to_thread(_backfill_lk_port)
     tasks: list[asyncio.Task] = [asyncio.create_task(_lifecycle_loop(stop), name="lifecycle"),
-                                        asyncio.create_task(_retrain_loop(stop), name="ml-retrain"),
                                         asyncio.create_task(_slpa_loop(stop), name="slpa")]
     if s.feed_mode == "aisstream":
         from app.providers import aisstream
@@ -190,12 +152,6 @@ async def run_runtime(stop: asyncio.Event) -> None:
         writer = FeedWriter(aisstream.SOURCE, "ais_stream")
         tasks += [asyncio.create_task(writer.run(stop), name="writer"),
                   asyncio.create_task(aisstream.run(stop, writer), name="aisstream")]
-    if s.vesselapi_key and s.vesselapi_poll_enabled:
-        from app.providers import vesselapi
-
-        vwriter = FeedWriter(vesselapi.SOURCE, vesselapi.KIND)
-        tasks += [asyncio.create_task(vwriter.run(stop), name="vesselapi-writer"),
-                  asyncio.create_task(vesselapi.run(stop, vwriter), name="vesselapi")]
     if s.kpler_api_key and s.kpler_poll_enabled:
         tasks.append(asyncio.create_task(_kpler_loop(stop), name="kpler"))
     if s.vesselfinder_key and s.vesselfinder_poll_enabled:
@@ -210,7 +166,7 @@ async def run_runtime(stop: asyncio.Event) -> None:
         mwriter = FeedWriter(marinetraffic.SOURCE, marinetraffic.KIND)
         tasks += [asyncio.create_task(mwriter.run(stop), name="marinetraffic-writer"),
                   asyncio.create_task(marinetraffic.run(stop, mwriter), name="marinetraffic")]
-    log.info("Runtime started (feed_mode=%s, vesselapi=%s)", s.feed_mode, bool(s.vesselapi_key and s.vesselapi_poll_enabled))
+    log.info("Runtime started (feed_mode=%s)", s.feed_mode)
     await stop.wait()
     await asyncio.gather(*tasks, return_exceptions=True)
     log.info("Runtime stopped")

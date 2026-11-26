@@ -9,10 +9,8 @@ unmatched rows are reported and retried on every sync.
 CICT's daily berthing programme (.xlsx, first sheet) and SAGT's vessel schedule (.csv with a "Ship Name" column) are
 imported from the same folder as separate sources.
 
-Two ways in:
-  * watch folder (SLPA_WATCH_DIR): drop the CSV (or the .xls HTML table) exported from the page; it is imported when the file changes.
-  * fetch (SLPA_PROGRAMME_URL + SLPA_USER_AGENT): polled at most every 30 minutes. robots.txt is always checked and
-    the fetch is skipped (status "blocked_by_robots") unless the site allows that user-agent. There is no override.
+Files are imported from SLPA_WATCH_DIR: drop the CSV (or the .xls HTML table) exported from the page there; it is imported
+when the file changes. There is no automatic download: SLPA's robots.txt did not allow it.
 """
 from __future__ import annotations
 
@@ -20,31 +18,29 @@ import csv
 import io
 import logging
 import re
-import urllib.request
-import urllib.robotparser
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import urlsplit
-from urllib.request import Request
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app.classify import normalize_name
+from app.classify import normalize_name, parse_colombo_destination
+from app.geo import distance_to_port_nm
 from app.models import PortCall, ScheduledCall, Vessel
 from app.services.ingest import record_source, utcnow
-from app.services.lifecycle import ACTIVE
+from app.services.lifecycle import ACTIVE, cancel_call, release_schedule_binding
 
 log = logging.getLogger(__name__)
 
 SOURCE = "SLPA Berthing Programme"
 SLT = timezone(timedelta(hours=5, minutes=30))
-MIN_POLL_MINUTES = 30
 STALE_ROW = timedelta(hours=72)  # rows whose berth time is this far in the past are history, not schedule
+NEARBY_NM = 200.0                  # a name match counts if the ship was recently this close to Colombo
+NEARBY_MAX_AGE = timedelta(hours=72)
 _TIME = re.compile(r"(\d{3,4})\s+(\d{1,2})/(\d{1,2})")
 
 
@@ -74,10 +70,6 @@ def terminal_for(berth: str | None) -> str | None:
     return TERMINALS[prefix] if prefix in TERMINALS and prefix != "CONV" else None
 
 
-class RobotsDisallowed(Exception):
-    pass
-
-
 @dataclass
 class ProgrammeRow:
     vessel: str
@@ -87,6 +79,11 @@ class ProgrammeRow:
     ref: str | None
     service: str | None
     listed_at_berth: date | None = None  # sheet date, for rows marked AT BERTH instead of a berthing time
+
+    def __post_init__(self) -> None:  # PostgreSQL rejects text longer than its column, which would fail the whole import
+        self.vessel = self.vessel[:120]
+        self.berth, self.ref, self.service = ((x[:n] if x else x) for x, n in
+                                              ((self.berth, 60), (self.ref, 160), (self.service, 80)))
 
 
 @dataclass
@@ -277,18 +274,26 @@ def parse_sagt(path: Path) -> list[ProgrammeRow]:
 
 
 # ---------------------------------------------------------------- applying
-def _match_vessel(db: Session, name: str) -> Vessel | None:
-    """The ship with this name, or None. Names are not unique worldwide: when several ships share one, only a ship already
-    heading for Sri Lanka counts, and if that is still not exactly one ship the match is ambiguous and we wait for AIS."""
-    base = (select(Vessel).where(Vessel.name_norm == name, or_(Vessel.is_commercial.is_(True), Vessel.ship_type.is_(None)))
-            .order_by(Vessel.position_at.desc().nulls_last()))
-    ships = list(db.scalars(base.limit(2)))
-    if len(ships) > 1:
-        ships = list(db.scalars(base.where(or_(Vessel.colombo_bound.is_(True), Vessel.lk_port.is_not(None))).limit(2)))
+def _heading_here(v: Vessel, now: datetime) -> bool:
+    """Evidence besides the name. A mark that came from a schedule does not count: that would be circular."""
+    if v.lk_port is not None or (v.colombo_bound and not (v.colombo_bound_basis or "").startswith("Port schedule")):
+        return True
+    return (v.lat is not None and v.position_at is not None and now - v.position_at <= NEARBY_MAX_AGE
+            and distance_to_port_nm(v.lat, v.lon) <= NEARBY_NM)
+
+
+def _match_vessel(db: Session, name: str, now: datetime | None = None) -> Vessel | None:
+    """The one ship with this name that is also heading for Sri Lanka or recently near Colombo, else None. Names are not
+    unique worldwide, so a name alone is never enough; the entry waits until AIS gives that evidence."""
+    now = now or utcnow()
+    same_name = db.scalars(select(Vessel).where(Vessel.name_norm == name,
+                                                or_(Vessel.is_commercial.is_(True), Vessel.ship_type.is_(None))))
+    ships = [v for v in same_name if _heading_here(v, now)]
     return ships[0] if len(ships) == 1 else None
 
 
-def _upsert_call(db: Session, v: Vessel, row: ProgrammeRow, now: datetime, source: str) -> bool:
+def _upsert_call(db: Session, v: Vessel, row: ProgrammeRow, now: datetime, source: str,
+                 listed_since: datetime | None = None) -> bool:
     """Create or refresh the open Colombo call for a matched vessel. Returns True if a new call was opened."""
     v.colombo_bound, v.colombo_bound_basis = True, f"Port schedule: {source}"
     call = db.scalar(select(PortCall).where(PortCall.vessel_id == v.id, PortCall.status.in_(ACTIVE)))
@@ -303,9 +308,22 @@ def _upsert_call(db: Session, v: Vessel, row: ProgrammeRow, now: datetime, sourc
         call.berth_time_scheduled = row.etb
     call.berth_code = row.berth or call.berth_code
     call.terminal_name = SHEET_TERMINALS[source]
+    call.off_sheet = False
+    call.sheet_at_berth_at = (listed_since or now) if row.listed_at_berth else None
     call.updated_at = now
     db.flush()
     return is_new
+
+
+def _withdraw_schedule(call: PortCall) -> None:
+    """The sheet dropped this ship before it berthed: remove what the sheet said, leaving only what AIS says."""
+    v = call.vessel
+    release_schedule_binding(v)
+    if not v.colombo_bound:
+        v.colombo_bound, v.colombo_bound_basis = parse_colombo_destination(v.destination)
+    call.official, call.source, call.source_reference = False, "AIS inference", None
+    call.eta_reported, call.berth_time_scheduled = v.reported_eta, None
+    call.berth_code = call.terminal_name = call.sheet_at_berth_at = None
 
 
 def apply_programme(db: Session, rows: list[ProgrammeRow], now: datetime | None = None, source: str = SOURCE) -> SyncResult:
@@ -323,7 +341,7 @@ def apply_programme(db: Session, rows: list[ProgrammeRow], now: datetime | None 
         if stale_row:
             res.skipped += 1
             continue
-        v = _match_vessel(db, row.vessel)
+        v = _match_vessel(db, row.vessel, now)
         if v is None:
             res.unmatched.append(row.vessel)
             pending.setdefault(row.vessel, row)      # the first (soonest) row for a name wins
@@ -336,6 +354,18 @@ def apply_programme(db: Session, rows: list[ProgrammeRow], now: datetime | None 
             res.imported += 1
         else:
             res.updated += 1
+    db.flush()
+    listed = {row.vessel for row in rows}
+    # An empty sheet is more likely a bad export than an empty port, so it changes no matched visit.
+    for call in db.scalars(select(PortCall).where(PortCall.source == source, PortCall.status.in_(ACTIVE))) if rows else []:
+        if call.vessel_id in seen:
+            continue
+        call.off_sheet = True
+        # Still listed, but this ship no longer qualifies as the match (e.g. matched by name alone): undo the visit.
+        if call.vessel.name_norm in pending and call.status in ("expected", "approaching"):
+            cancel_call(call, now, "Schedule entry no longer matched: nothing besides the name links it to this ship")
+        elif call.vessel.name_norm not in listed and call.status in ("expected", "approaching", "anchorage"):
+            _withdraw_schedule(call)
     # The programme is the source of truth for its own awaiting entries: add new names, refresh known ones, drop the rest.
     # It takes over an entry another source created for the same ship, and only removes entries it created itself.
     # shortcut: a ship on two terminals' sheets keeps the one imported last; key entries by source if that happens.
@@ -361,40 +391,19 @@ def promote_scheduled(db: Session, now: datetime | None = None) -> int:
         if (s.etb or s.eta or s.updated_at) < now - STALE_ROW:  # no times = listed AT BERTH, aged from its import
             db.delete(s)
             continue
-        v = _match_vessel(db, s.name_norm)
+        v = _match_vessel(db, s.name_norm, now)
         if v is None:
             continue
+        at_berth = s.updated_at.date() if s.etb is None and s.eta is None else None
         _upsert_call(db, v, ProgrammeRow(vessel=s.name_norm, eta=s.eta, etb=s.etb, berth=s.berth_code, ref=s.source_reference,
-                                         service=s.service), now, s.source)
+                                         service=s.service, listed_at_berth=at_berth), now, s.source, s.updated_at)
         db.delete(s)
         promoted += 1
     db.flush()
     return promoted
 
 
-# ---------------------------------------------------------------- acquiring the programme
-def _robots_allows(url: str, agent: str) -> bool:
-    parts = urlsplit(url)
-    rp = urllib.robotparser.RobotFileParser(f"{parts.scheme}://{parts.netloc}/robots.txt")
-    rp.read()
-    return rp.can_fetch(agent, url)
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
-
-
-def fetch_programme(url: str, agent: str) -> str:
-    if not _robots_allows(url, agent):
-        raise RobotsDisallowed(f"robots.txt at {urlsplit(url).netloc} does not allow user-agent {agent!r}")
-    req = Request(url, headers={"User-Agent": agent, "Accept": "text/html,text/csv"})
-    # Redirects are refused: robots.txt was checked for this URL only, not for wherever a redirect would lead.
-    opener = urllib.request.build_opener(_NoRedirect)
-    with opener.open(req, timeout=30) as resp:  # noqa: S310 - scheme is https from settings
-        return resp.read().decode(resp.headers.get_content_charset() or "utf-8", errors="replace")
-
-
+# ---------------------------------------------------------------- reading the watch folder
 _seen_mtime: dict[str, float] = {}
 
 
@@ -428,33 +437,41 @@ def _parse_text_file(path: Path) -> list[ProgrammeRow]:
 _WATCHED = ((SOURCE, _parse_text_file), (CICT_SOURCE, parse_cict), (SAGT_SOURCE, parse_sagt))
 
 
-def sync(db: Session, *, watch_dir: str = "", url: str = "", agent: str = "", now: datetime | None = None) -> dict[str, SyncResult]:
-    """One sync pass: the results per programme that had something new. A bad file is recorded and does not block the
-    other one. Raises on SLPA fetch problems (caller records them)."""
+def sync(db: Session, *, watch_dir: str, now: datetime | None = None) -> dict[str, SyncResult]:
+    """One pass over the watch folder: the results per programme that had something new. Each file is committed on its
+    own, and one that fails does not block the others."""
     results: dict[str, SyncResult] = {}
 
-    def apply(source: str, rows: list[ProgrammeRow]) -> None:
-        res = results[source] = apply_programme(db, rows, now=now, source=source)
-        # Awaiting-AIS ships are valid schedule entries, not rejections.
-        record_source(db, source, "port_schedule", ok=res.imported + res.updated + res.awaiting,
-                      rejected=0, now=now, status="connected")
+    def failed(source: str, what: str, exc: Exception) -> None:
+        log.exception("%s: %s failed", source, what)
+        db.rollback()
+        record_source(db, source, "port_schedule", error=f"{type(exc).__name__}: {exc}", now=now)
+        db.commit()
+
+    for source, parse in _WATCHED:
+        try:
+            found = newest_watched_file(watch_dir, source)
+            if not found or _seen_mtime.get(str(found[0])) == found[1]:
+                continue
+            rows = parse(found[0])
+        except OSError as exc:  # locked or vanished: try again on the next pass
+            failed(source, "opening the file", exc)
+            continue
+        except Exception as exc:  # noqa: BLE001 - unreadable content: wait until the file changes
+            _seen_mtime[str(found[0])] = found[1]
+            failed(source, f"reading {found[0].name}", exc)
+            continue
+        try:
+            res = apply_programme(db, rows, now=now, source=source)
+            # Awaiting-AIS ships are valid schedule entries, not rejections.
+            record_source(db, source, "port_schedule", ok=res.imported + res.updated + res.awaiting,
+                          rejected=0, now=now, status="connected")
+            db.commit()
+        except Exception as exc:  # noqa: BLE001 - e.g. database briefly unavailable: retried on the next pass
+            failed(source, "saving the import", exc)
+            continue
+        _seen_mtime[str(found[0])] = found[1]  # only now: a failed save must be retried
+        results[source] = res
         if res.unmatched:
             log.info("%s: %d vessel(s) not on AIS yet: %s", source, len(res.unmatched), ", ".join(res.unmatched[:10]))
-
-    new_slpa_file = False
-    for source, parse in _WATCHED:
-        found = newest_watched_file(watch_dir, source) if watch_dir else None
-        if not found or _seen_mtime.get(str(found[0])) == found[1]:
-            continue
-        new_slpa_file = new_slpa_file or source == SOURCE
-        _seen_mtime[str(found[0])] = found[1]
-        try:
-            rows = parse(found[0])
-        except Exception as exc:  # noqa: BLE001 - user-supplied file
-            log.exception("Could not read %s", found[0].name)
-            record_source(db, source, "port_schedule", error=f"{type(exc).__name__}: {exc}", now=now)
-            continue
-        apply(source, rows)
-    if not new_slpa_file and url and agent:
-        apply(SOURCE, parse_programme(fetch_programme(url, agent)))
     return results

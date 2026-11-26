@@ -48,7 +48,7 @@ export default function Dashboard() {
         <Kpi icon="berth" value={s?.at_berth ?? "–"} label="At berth" href="/berths" />
         <Kpi icon="depart" value={s?.departing_next_24h ?? "–"} label="Departing in 24 h" />
         <Kpi icon="done" value={s?.departed_24h ?? "–"} label="Departed in 24 h" />
-        <Kpi icon="ship" value={s?.tracked_vessels ?? "–"} label="Vessels on map" />
+        <Kpi icon="ship" value={s?.tracked_vessels ?? "–"} label="Recently tracked vessels" />
       </section>
       {summary.error && <p className="notice error" role="alert">{summary.error}</p>}
 
@@ -61,7 +61,7 @@ export default function Dashboard() {
           {live.error && <p className="notice error" role="alert">{live.error}</p>}
           <MapView vessels={live.vessels} selected={selected} onSelect={setSelected} height={560} />
           <p className="muted small" style={{ marginTop: 10 }}>
-            {live.mode === "live" ? "Live push updates" : live.mode === "polling" ? "Refreshing every 15 s" : "Connecting…"}
+            {live.mode === "live" ? "Live push updates" : live.mode === "polling" ? "Refreshing every 30 s" : "Connecting…"}
             {live.updatedAt ? ` · updated ${fmtAge((Date.now() - live.updatedAt) / 60000)}` : ""}
             {s?.latest_position_at ? ` · newest position ${fmtTime(s.latest_position_at)}` : ""}. Colours show Colombo port-call
             status; faded markers have a stale position; dashed zones are approximate, not surveyed port limits.

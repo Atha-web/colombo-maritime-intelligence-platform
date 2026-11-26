@@ -22,11 +22,10 @@ export default function StatusPage() {
   const sources = usePolling((s) => api.sources(s), 15000);
   const meta = usePolling((s) => api.meta(s), 60000);
   const acc = usePolling((s) => api.accuracy(s), 60000);
-  const model = usePolling((s) => api.model(s), 60000);
 
   return (
     <div className="stack" style={{ gap: 18 }}>
-      <PageHeader title="Data status" subtitle="Feed health, the prediction model, and how to read the labels on this site." />
+      <PageHeader title="Data status" subtitle="Feed health, prediction accuracy, and how to read the labels on this site." />
 
       <section className="card" aria-labelledby="h-src">
         <h2 id="h-src">Data sources</h2>
@@ -63,24 +62,6 @@ export default function StatusPage() {
           </table>
           {sources.data && sources.data.sources.length === 0 && <p className="empty">No data sources have reported yet.</p>}
         </div>
-      </section>
-
-      <section className="card" aria-labelledby="h-model">
-        <h2 id="h-model">Arrival prediction model</h2>
-        {!model.data ? <p className="empty">Loading…</p> : model.data.deployed ? (
-          <dl className="facts">
-            <dt>Model</dt><dd>{model.data.method}</dd>
-            <dt>Trained</dt><dd>{fmtTime(model.data.trained_at)} on {model.data.calls} completed calls ({model.data.samples?.toLocaleString()} samples)</dd>
-            <dt>Held-out error</dt>
-            <dd className="mono">{model.data.metrics?.mae_model_h} h vs {model.data.metrics?.mae_baseline_h} h for the distance/speed baseline ({Math.round((model.data.metrics?.improvement ?? 0) * 100)}% better)</dd>
-            <dt>Interval coverage</dt><dd className="mono">{Math.round((model.data.metrics?.interval_coverage ?? 0) * 100)}% (target about 80%)</dd>
-          </dl>
-        ) : (
-          <>
-            <p><strong>Distance/speed baseline in use.</strong> {model.data.completed_calls} of {model.data.required_calls} completed calls recorded.</p>
-            <p className="muted small">{model.data.reason}</p>
-          </>
-        )}
       </section>
 
       <section className="card" aria-labelledby="h-acc">

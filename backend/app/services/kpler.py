@@ -120,14 +120,14 @@ def parse_calls(payload: dict) -> list[KCall]:
 
 
 # ---------------------------------------------------------------- applying
-def _match_vessel(db: Session, k: KCall) -> Vessel | None:
+def _match_vessel(db: Session, k: KCall, now: datetime | None = None) -> Vessel | None:
     """IMO, else MMSI, else name. A name is only a fallback when Kpler gave no number (names are not unique)."""
     for col, value in ((Vessel.imo, k.imo), (Vessel.mmsi, k.mmsi)):
         if value:
             v = db.scalar(select(Vessel).where(col == value).order_by(Vessel.position_at.desc().nulls_last()).limit(1))
             if v:
                 return v
-    return None if (k.imo or k.mmsi) else slpa._match_vessel(db, k.vessel)
+    return None if (k.imo or k.mmsi) else slpa._match_vessel(db, k.vessel, now)
 
 
 def _upsert_call(db: Session, v: Vessel, eta: datetime | None, terminal: str | None, berth: str | None,
@@ -162,7 +162,7 @@ def apply_calls(db: Session, calls: list[KCall], now: datetime | None = None) ->
         if k.eta is None or k.eta < now - STALE_ROW:
             res.skipped += 1
             continue
-        v = _match_vessel(db, k)
+        v = _match_vessel(db, k, now)
         if v is None:
             res.unmatched.append(k.vessel)
             pending.setdefault(k.vessel, k)   # the first (soonest) call per name wins
@@ -202,7 +202,7 @@ def promote_scheduled(db: Session, now: datetime | None = None) -> int:
         if (s.eta or now) < now - STALE_ROW:
             db.delete(s)
             continue
-        v = slpa._match_vessel(db, s.name_norm)
+        v = slpa._match_vessel(db, s.name_norm, now)
         if v is None:
             continue
         _upsert_call(db, v, s.eta, None, s.berth_code, s.source_reference, now)
