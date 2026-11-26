@@ -94,6 +94,8 @@ adding a paid catalogue or port-call API means writing one more adapter that emi
   (seconds 0–59) was parsed as a Unix epoch, giving 1970 dates; the ETA was added to "now" instead of the position time.
 * Added the full port-call lifecycle, berth/departure predictions, prediction snapshots and back-test, per-IP rate limiting,
   security headers, batched writes, retention pruning, input validation, accessibility work, CI, and tests.
+* The "ML arrival (experimental)" column needs a model file (`backend/data/models/arrival_ml.joblib`, not in Git). Train it with `python -m app.ml.train <folder> --test-from YYYY-MM-DD --source "..."`; the CSV layout is described in `app/ml/train.py`. Without the file the column says "No ML model installed" (docker-compose does not mount one). It never changes berthing or departure estimates.
+* VesselAPI is an opt-in, budgeted second AIS source (`VESSELAPI_*` in `.env.example`). Ask VesselAPI before showing its data publicly.
 * The starter's paid adapters were not carried over. MarineTraffic, Kpler and VesselFinder connectors were rebuilt as opt-in,
   budgeted pollers (see `.env.example`). They have only been tested against recorded sample responses, not paid accounts.
 

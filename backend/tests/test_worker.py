@@ -10,14 +10,15 @@ from .conftest import make_vessel
 
 def test_switched_off_sources_show_as_not_configured(db, monkeypatch):
     monkeypatch.setattr(get_settings(), "marinetraffic_key", "")
+    monkeypatch.setattr(get_settings(), "vesselapi_poll_enabled", False)
     record_source(db, "MarineTraffic", "ais_rest", ok=1, status="connected")
-    record_source(db, "VesselAPI", "ais_rest", ok=1, status="connected")             # row of the removed connector
+    record_source(db, "VesselAPI", "ais_rest", ok=1, status="connected")             # poller is switched off
     record_source(db, "SLPA schedule import", "port_schedule", status="connected")   # row of the removed importer
     db.commit()
     worker._ensure_sources()
     db.expire_all()
     assert db.get(DataSource, "MarineTraffic").status == "not_configured"
-    assert db.get(DataSource, "VesselAPI") is None
+    assert db.get(DataSource, "VesselAPI").status == "not_configured"
     assert db.get(DataSource, "SLPA schedule import") is None
     assert db.get(DataSource, "SLPA Berthing Programme") is not None
 

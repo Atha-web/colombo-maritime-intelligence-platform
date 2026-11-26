@@ -41,6 +41,15 @@ class Settings(BaseSettings):
     lifecycle_interval_s: int = Field(30, ge=5)
     stationary_dwell_minutes: int = Field(10, ge=0, description="Stationary time before anchorage/berth is inferred")
 
+    # VesselAPI (https://vesselapi.com): optional regional AIS poller, terrestrial only. Off by default. The free plan allows
+    # 150 calls a month, so polling is budgeted. VesselAPI asks to be contacted before its data is shown to your users.
+    vesselapi_key: str = ""
+    vesselapi_poll_enabled: bool = False
+    vesselapi_bbox: str = ""  # lonLeft,latBottom,lonRight,latTop; lat span + lon span <= 4 degrees. No default area
+    vesselapi_poll_minutes: int = Field(310, ge=15)
+    vesselapi_monthly_budget: int = Field(140, ge=1, description="Max API calls per calendar month (free plan = 150)")
+    vesselapi_max_pages: int = Field(1, ge=1, le=10, description="Pages of up to 50 vessels fetched per poll")
+
     # Kpler container logistics (PAID annual subscription): upcoming vessel calls at Colombo. Off by default; budgeted.
     kpler_api_key: str = ""
     kpler_poll_enabled: bool = False
@@ -63,6 +72,9 @@ class Settings(BaseSettings):
     marinetraffic_poll_minutes: int = Field(1440, ge=15, le=1440)  # also the look-back window, max 24 h
     marinetraffic_monthly_budget: int = Field(30, ge=1, description="Max API calls per calendar month (pages count)")
     marinetraffic_max_pages: int = Field(1, ge=1, le=10, description="Pages of 1000 positions per poll (area/fleet)")
+
+    # Experimental ML arrival column (app/ml). Without this file the column shows why it is empty.
+    ml_model_path: str = "./data/models/arrival_ml.joblib"
 
     # Berthing sheets (scheduled berth times): copy the exported files into this folder.
     slpa_watch_dir: str = "./data/slpa"

@@ -30,7 +30,8 @@ def _ensure_sources() -> None:
             if db.get(DataSource, "AISstream") is None:
                 record_source(db, "AISstream", "ais_stream", status="connecting" if s.aisstream_api_key else "not_configured")
         # A poller that isn't running must not look healthy: show leftover rows of switched-off sources as not configured.
-        for name, running in (("MarineTraffic", bool(s.marinetraffic_key and s.marinetraffic_poll_enabled)),
+        for name, running in (("VesselAPI", bool(s.vesselapi_key and s.vesselapi_poll_enabled)),
+                              ("MarineTraffic", bool(s.marinetraffic_key and s.marinetraffic_poll_enabled)),
                               ("VesselFinder", bool(s.vesselfinder_key and s.vesselfinder_poll_enabled)),
                               (kpler.SOURCE, bool(s.kpler_api_key and s.kpler_poll_enabled))):
             row = db.get(DataSource, name)
@@ -38,10 +39,9 @@ def _ensure_sources() -> None:
                 row.status = "not_configured"
         if db.get(DataSource, slpa.SOURCE) is None:
             record_source(db, slpa.SOURCE, "port_schedule", status="not_configured")
-        for removed in ("SLPA schedule import", "VesselAPI"):   # rows of removed sources
-            stale = db.get(DataSource, removed)
-            if stale is not None:
-                db.delete(stale)
+        stale = db.get(DataSource, "SLPA schedule import")   # row of the removed CSV importer
+        if stale is not None:
+            db.delete(stale)
 
 
 def _backfill_lk_port() -> None:
@@ -152,6 +152,12 @@ async def run_runtime(stop: asyncio.Event) -> None:
         writer = FeedWriter(aisstream.SOURCE, "ais_stream")
         tasks += [asyncio.create_task(writer.run(stop), name="writer"),
                   asyncio.create_task(aisstream.run(stop, writer), name="aisstream")]
+    if s.vesselapi_key and s.vesselapi_poll_enabled:
+        from app.providers import vesselapi
+
+        vwriter = FeedWriter(vesselapi.SOURCE, vesselapi.KIND)
+        tasks += [asyncio.create_task(vwriter.run(stop), name="vesselapi-writer"),
+                  asyncio.create_task(vesselapi.run(stop, vwriter), name="vesselapi")]
     if s.kpler_api_key and s.kpler_poll_enabled:
         tasks.append(asyncio.create_task(_kpler_loop(stop), name="kpler"))
     if s.vesselfinder_key and s.vesselfinder_poll_enabled:
@@ -166,7 +172,7 @@ async def run_runtime(stop: asyncio.Event) -> None:
         mwriter = FeedWriter(marinetraffic.SOURCE, marinetraffic.KIND)
         tasks += [asyncio.create_task(mwriter.run(stop), name="marinetraffic-writer"),
                   asyncio.create_task(marinetraffic.run(stop, mwriter), name="marinetraffic")]
-    log.info("Runtime started (feed_mode=%s)", s.feed_mode)
+    log.info("Runtime started (feed_mode=%s, vesselapi=%s)", s.feed_mode, bool(s.vesselapi_key and s.vesselapi_poll_enabled))
     await stop.wait()
     await asyncio.gather(*tasks, return_exceptions=True)
     log.info("Runtime stopped")

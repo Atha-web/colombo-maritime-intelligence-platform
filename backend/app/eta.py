@@ -56,6 +56,22 @@ def earliest_arrival(lat: float, lon: float, position_at: datetime) -> datetime:
     return position_at + timedelta(hours=route_distance_nm(lat, lon) / MAX_PLAUSIBLE_SPEED_KN)
 
 
+def underway_speed(sog: float | None, recent_sogs: list[float]) -> tuple[float | None, list[float]]:
+    """Smoothed speed (None when the ship has no usable speed) and the usable recent samples."""
+    usable = [s for s in recent_sogs if s is not None and s >= MIN_USABLE_SPEED_KN]
+    current = sog if sog is not None and sog >= MIN_USABLE_SPEED_KN else None
+    if current is None and not usable:
+        return None, usable
+    return (mean([current, median(usable)]) if current is not None and usable else (current or median(usable))), usable
+
+
+def formula_hours(dist_nm: float, speed_kn: float) -> float:
+    hours = dist_nm / speed_kn
+    if dist_nm > APPROACH_SLOW_NM and speed_kn > APPROACH_SPEED_KN:
+        hours += APPROACH_SLOW_NM * (1 / APPROACH_SPEED_KN - 1 / speed_kn)
+    return hours
+
+
 def predict_eta(lat: float, lon: float, sog: float | None, position_at: datetime, recent_sogs: list[float],
                 now: datetime, stale_after_minutes: int = 60, reported_eta: datetime | None = None) -> EtaResult:
     age_h = (now - position_at).total_seconds() / 3600
@@ -66,9 +82,8 @@ def predict_eta(lat: float, lon: float, sog: float | None, position_at: datetime
         base.reason = "The latest position is too old to estimate an arrival time."
         return base
 
-    usable = [s for s in recent_sogs if s is not None and s >= MIN_USABLE_SPEED_KN]
-    current = sog if sog is not None and sog >= MIN_USABLE_SPEED_KN else None
-    if current is None and not usable:
+    speed, usable = underway_speed(sog, recent_sogs)
+    if speed is None:
         # No speed to extrapolate (anchored or moored): use the crew's ETA, but only if the ship can still make it.
         if reported_eta is not None and reported_eta > now:
             dist = route_distance_nm(lat, lon)
@@ -81,15 +96,12 @@ def predict_eta(lat: float, lon: float, sog: float | None, position_at: datetime
                 return base
         base.reason = "The vessel is not under way at a usable speed."
         return base
-    speed = mean([current, median(usable)]) if current is not None and usable else (current or median(usable))
     base.speed_kn_used = round(speed, 1)
     base.speed_samples = len(usable)
 
     dist = route_distance_nm(lat, lon)
     base.distance_nm = round(dist, 1)
-    hours = dist / speed
-    if dist > APPROACH_SLOW_NM and speed > APPROACH_SPEED_KN:
-        hours += APPROACH_SLOW_NM * (1 / APPROACH_SPEED_KN - 1 / speed)
+    hours = formula_hours(dist, speed)
 
     cv = pstdev(usable) / mean(usable) if len(usable) >= 4 and mean(usable) > 0 else 0.10
     band = max(0.05, min(0.35, 0.05 + 1.5 * cv + dist / 20000))

@@ -4,3 +4,4 @@ sqlalchemy>=2.0.36,<2.2
 pydantic-settings>=2.5,<3
 websockets>=13,<18
 psycopg[binary]>=3.2,<4
+scikit-learn>=1.7,<2

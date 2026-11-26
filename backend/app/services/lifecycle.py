@@ -20,9 +20,10 @@ from sqlalchemy.orm import Session
 
 from app import eta as eta_model
 from app.config import get_settings
+from app.ml import arrival as ml_arrival
 from app.geo import HARBOUR_POLYGON, point_in_polygon, route_distance_nm, zone_of
 from app.models import PortCall, PortEvent, Position, Prediction, Vessel
-from app.services.eta_service import eta_for_vessel
+from app.services.eta_service import eta_for_vessel, recent_speeds
 from app.services.durations import Duration, expected_stay, PILOTAGE_HOURS, expected_wait, observed_schedule_delay
 from app.services.ingest import utcnow
 
@@ -89,9 +90,14 @@ def cancel_call(call: PortCall, now: datetime, detail: str) -> None:
     release_schedule_binding(call.vessel)
 
 
+def _clear_ml(call: PortCall) -> None:
+    call.ml_eta_predicted = call.ml_eta_lower = call.ml_eta_upper = call.ml_eta_note = None
+
+
 def _close(call: PortCall, status: str, now: datetime) -> None:
     call.status, call.closed_at, call.stationary_since = status, now, None
     call.eta_predicted = call.eta_lower = call.eta_upper = None
+    _clear_ml(call)
     if status == "cancelled":
         for f in ("berth_time", "departure"):
             for suffix in ("predicted", "lower", "upper"):
@@ -202,6 +208,11 @@ def _predict(db: Session, v: Vessel, call: PortCall, now: datetime, dur_cache: d
         call.departure_predicted = call.departure_lower = call.departure_upper = None
     if call.status in TERMINAL or call.status == "departing":
         return
+    if call.status in ("expected", "approaching") and call.arrival_actual is None:
+        ml = ml_arrival.predict(v, recent_speeds(db, v, now), now)  # experimental: never feeds berthing or departure
+        call.ml_eta_predicted, call.ml_eta_lower, call.ml_eta_upper, call.ml_eta_note = ml.eta, ml.lower, ml.upper, ml.note
+    else:
+        _clear_ml(call)
     wait = expected_wait(db, v.category, dur_cache)
     stay = expected_stay(db, v.category, dur_cache)
     methods: list[str] = []

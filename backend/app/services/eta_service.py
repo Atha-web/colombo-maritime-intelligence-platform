@@ -11,9 +11,13 @@ from app.eta import EtaResult, predict_eta
 from app.models import Position, Vessel
 
 
-def eta_for_vessel(db: Session, v: Vessel, now: datetime) -> EtaResult:
-    sogs = [s for (s,) in db.execute(select(Position.sog).where(
+def recent_speeds(db: Session, v: Vessel, now: datetime) -> list[float]:
+    return [s for (s,) in db.execute(select(Position.sog).where(
         Position.vessel_id == v.id, Position.observed_at >= now - timedelta(hours=3))
         .order_by(Position.observed_at.desc()).limit(40)).all()]
+
+
+def eta_for_vessel(db: Session, v: Vessel, now: datetime) -> EtaResult:
+    sogs = recent_speeds(db, v, now)
     return predict_eta(v.lat, v.lon, v.sog, v.position_at, sogs, now, get_settings().stale_after_minutes,
                        reported_eta=v.reported_eta)

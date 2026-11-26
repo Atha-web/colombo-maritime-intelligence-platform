@@ -70,6 +70,8 @@ class EventOut(BaseModel):
 
 
 class PortCallOut(BaseModel):
+    eta_ml: Estimate | None = None  # experimental
+    eta_ml_note: str | None = None  # why eta_ml is empty
     id: int
     status: str
     status_label: str
