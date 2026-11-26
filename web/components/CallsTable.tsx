@@ -24,7 +24,15 @@ const reportedEta: Col = {
     ? <><span className="mono">{fmtTime(c.eta_reported)}</span> {c.eta_reported_label && <LabelChip label={c.eta_reported_label} />}</>
     : <span className="muted">—</span>,
 };
-const predictedEta: Col = { header: "Predicted arrival", cell: (c) => c.arrival_actual && !c.eta ? <ActualCell at={c.arrival_actual} /> : <EstimateCell est={c.eta} confidence={c.confidence} /> };
+const predictedEta: Col = {
+  header: "Predicted arrival",
+  cell: (c) => c.arrival_actual && !c.eta ? <ActualCell at={c.arrival_actual} /> : (
+    <>
+      <EstimateCell est={c.eta} confidence={c.confidence} />
+      {c.eta?.basis?.includes("crew-eta") && <span className="sub">Based on crew-reported ETA (ship stopped when last heard)</span>}
+    </>
+  ),
+};
 const distance: Col = { header: "Distance", cell: (c) => <span className="mono">{c.distance_nm != null ? `${fmtNum(c.distance_nm, 0)} nm` : "—"}</span> };
 const berthEst: Col = { header: "Predicted berthing", cell: (c) => c.berth_actual ? <ActualCell at={c.berth_actual} /> : <EstimateCell est={c.berth} /> };
 const berthSched: Col = {

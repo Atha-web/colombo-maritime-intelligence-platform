@@ -187,11 +187,14 @@ def test_unhandled_errors_do_not_leak_internals_in_production(db, monkeypatch):
 
 
 def test_berth_monitor_and_analytics_shapes(client):
+    from app.services.slpa import TERMINALS
+
     for path in ("/api/v1/port/colombo/berth-monitor", "/api/v1/port/colombo/analytics"):
         body = client.get(path).json()
         assert {"as_of", "data_age_seconds", "sources"} <= body.keys()
     bm = client.get("/api/v1/port/colombo/berth-monitor").json()
-    assert bm["terminals"] == [] and bm["upcoming"] == []
+    assert [t["name"] for t in bm["terminals"]] == list(TERMINALS.values()) and bm["upcoming"] == []
+    assert all(t["count"] == 0 for t in bm["terminals"])
     an = client.get("/api/v1/port/colombo/analytics?days=3").json()
     assert len(an["daily"]) == 3 and "accuracy" in an and "limitations" in an
 

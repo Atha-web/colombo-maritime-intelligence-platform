@@ -38,19 +38,19 @@ export default function SchedulePage() {
       {(awaiting.data?.count ?? 0) > 0 && (
         <section className="card" aria-labelledby="h-await">
           <div className="card-head">
-            <h2 id="h-await">On the SLPA schedule, awaiting AIS ({awaiting.data!.count})</h2>
+            <h2 id="h-await">On a berthing schedule, awaiting AIS ({awaiting.data!.count})</h2>
           </div>
           <p className="muted small" style={{ marginBottom: 10 }}>{awaiting.data!.note}</p>
           <div className="table-wrap">
             <table>
-              <thead><tr><th scope="col">Vessel</th><th scope="col">SLPA ETA</th><th scope="col">Scheduled berthing</th><th scope="col">Berth</th><th scope="col">Service</th><th scope="col">Source</th></tr></thead>
+              <thead><tr><th scope="col">Vessel</th><th scope="col">Sheet ETA</th><th scope="col">Scheduled berthing</th><th scope="col">Berth</th><th scope="col">Service</th><th scope="col">Source</th></tr></thead>
               <tbody>
                 {awaiting.data!.ships.map((x) => (
                   <tr key={x.name}>
                     <td><b>{x.name}</b><span className="sub">No AIS position yet · ref {x.reference ?? "—"}</span></td>
                     <td>{x.eta ? <><span className="mono">{fmtTime(x.eta)}</span><span className="sub">{fmtRelative(x.eta)}</span></> : "—"}</td>
-                    <td>{x.scheduled_berth ? <><span className="mono">{fmtTime(x.scheduled_berth)}</span><span className="sub">{fmtRelative(x.scheduled_berth)}</span></> : "—"}</td>
-                    <td>{x.berth_code ?? "—"}</td>
+                    <td>{!x.eta && !x.scheduled_berth ? "Listed AT BERTH" : x.scheduled_berth ? <><span className="mono">{fmtTime(x.scheduled_berth)}</span><span className="sub">{fmtRelative(x.scheduled_berth)}</span></> : "—"}</td>
+                    <td>{x.berth_code ?? "—"}{x.terminal_name && <span className="sub">{x.terminal_name}</span>}</td>
                     <td>{x.service ?? "—"}</td>
                     <td><LabelChip label={x.label} /></td>
                   </tr>

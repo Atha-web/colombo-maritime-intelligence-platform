@@ -127,3 +127,11 @@ def test_parse_class_b_static_report():
            "Message": {"StaticDataReport": {"ReportA": {"Name": "B BOAT"}, "ReportB": {"ShipType": 79, "CallSign": "XYZ"}}}}
     u = parse_message(msg, NOW)
     assert isinstance(u, StaticUpdate) and u.ship_type == 79 and u.name == "B BOAT"
+
+
+def test_stopped_ship_uses_crew_eta_only_when_reachable():
+    ok = predict_eta(-2.09, 105.0, 0.0, NOW, [0.0], NOW, reported_eta=NOW + timedelta(days=7))
+    assert ok.available and ok.method == "crew-eta-speed-check-v1" and ok.confidence == "low"
+    assert ok.eta == NOW + timedelta(days=7) and NOW <= ok.lower <= ok.eta < ok.upper
+    for bad in (None, NOW - timedelta(hours=1), NOW + timedelta(hours=10)):  # missing, past, impossibly soon
+        assert not predict_eta(-2.09, 105.0, 0.0, NOW, [0.0], NOW, reported_eta=bad).available

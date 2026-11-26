@@ -100,8 +100,8 @@ def _slpa_sync(allow_fetch: bool) -> None:
     try:
         with session_scope() as db:
             res = slpa.sync(db, watch_dir=s.slpa_watch_dir, url=url, agent=s.slpa_user_agent)
-        if res:
-            log.info("SLPA programme: rows=%d new=%d updated=%d unmatched=%d", res.rows, res.imported, res.updated, len(res.unmatched))
+        for name, r in res.items():
+            log.info("%s: rows=%d new=%d updated=%d unmatched=%d", name, r.rows, r.imported, r.updated, len(r.unmatched))
     except slpa.RobotsDisallowed as exc:
         log.warning("SLPA fetch skipped: %s", exc)
         with session_scope() as db:

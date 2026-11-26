@@ -13,6 +13,8 @@ from statistics import mean, median, pstdev
 from app.geo import route_distance_nm
 
 METHOD = "route-aware-distance-speed-v1"
+REPORTED_METHOD = "crew-eta-speed-check-v1"
+MAX_PLAUSIBLE_SPEED_KN = 20.0  # shortcut: one limit for all ship types and an uncalibrated range; revisit with arrival history
 MIN_USABLE_SPEED_KN = 3.0
 MAX_POSITION_AGE_H = 12.0
 GAP_MIN_DIST_NM = 300.0    # beyond this, a silent ship is assumed to be out of AIS coverage, not lost
@@ -50,7 +52,7 @@ class EtaResult:
 
 
 def predict_eta(lat: float, lon: float, sog: float | None, position_at: datetime, recent_sogs: list[float],
-                now: datetime, stale_after_minutes: int = 60) -> EtaResult:
+                now: datetime, stale_after_minutes: int = 60, reported_eta: datetime | None = None) -> EtaResult:
     age_h = (now - position_at).total_seconds() / 3600
     base = EtaResult(available=False, generated_at=now, position_at=position_at,
                      stale=age_h * 60 > stale_after_minutes)
@@ -62,6 +64,16 @@ def predict_eta(lat: float, lon: float, sog: float | None, position_at: datetime
     usable = [s for s in recent_sogs if s is not None and s >= MIN_USABLE_SPEED_KN]
     current = sog if sog is not None and sog >= MIN_USABLE_SPEED_KN else None
     if current is None and not usable:
+        # No speed to extrapolate (anchored or moored): use the crew's ETA, but only if the ship can still make it.
+        if reported_eta is not None and reported_eta > now:
+            dist = route_distance_nm(lat, lon)
+            earliest = max(now, position_at + timedelta(hours=dist / MAX_PLAUSIBLE_SPEED_KN))
+            if reported_eta >= earliest:
+                margin = max(timedelta(hours=12), (reported_eta - now) * 0.25)
+                base.available, base.method, base.confidence = True, REPORTED_METHOD, "low"
+                base.distance_nm, base.eta = round(dist, 1), reported_eta
+                base.lower, base.upper = max(earliest, reported_eta - margin), reported_eta + 2 * margin
+                return base
         base.reason = "The vessel is not under way at a usable speed."
         return base
     speed = mean([current, median(usable)]) if current is not None and usable else (current or median(usable))

@@ -207,7 +207,7 @@ def _predict(db: Session, v: Vessel, call: PortCall, now: datetime, dur_cache: d
     berth_method, berth_note = "arrival-plus-wait-v1", f"arrival + wait ({wait.basis})"
     if call.status in ("expected", "approaching", "anchorage"):
         if call.berth_time_scheduled is not None:
-            # SLPA scheduled berthing, corrected by how late/early Colombo calls actually ran, and never earlier
+            # Port-schedule berthing, corrected by how late/early Colombo calls actually ran, and never earlier
             # than physically possible (predicted arrival + pilotage) or than "soon".
             delay = observed_schedule_delay(db, v.category, dur_cache)
             base = call.berth_time_scheduled + timedelta(hours=delay[0] if delay else 0.0)
@@ -217,8 +217,8 @@ def _predict(db: Session, v: Vessel, call: PortCall, now: datetime, dur_cache: d
             half = timedelta(hours=max(1.0, 0.25 * (base - now).total_seconds() / 3600))
             est, lo, hi = base, max(base - half, now + timedelta(minutes=20)), base + half
             berth_method = "slpa-etb-v1"
-            berth_note = (f"SLPA scheduled berthing + median observed delay {delay[0]:+.1f} h over {delay[1]} calls" if delay
-                          else "SLPA scheduled berthing (no delay history yet)")
+            berth_note = (f"Port-schedule berthing + median observed delay {delay[0]:+.1f} h over {delay[1]} calls" if delay
+                          else "Port-schedule berthing (no delay history yet)")
         elif call.anchorage_entry_actual or call.arrival_actual:
             base = call.arrival_actual or call.anchorage_entry_actual
             est, lo, hi = _band(base, wait)

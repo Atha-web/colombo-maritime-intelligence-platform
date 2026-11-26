@@ -208,7 +208,7 @@ export type Envelope = { as_of: string; data_age_seconds: number | null; sources
 export type BerthMonitor = Envelope & {
   alongside: number;
   at_anchorage: number;
-  terminals: { name: string; count: number; vessels: PortCall[] }[];
+  terminals: { name: string; count: number; vessels: PortCall[]; listed: ScheduledShip[] }[];
   anchorage: PortCall[];
   upcoming: PortCall[];
   awaiting_ais: ScheduledShip[];
@@ -230,6 +230,7 @@ export type ScheduledShip = {
   eta: string | null;
   scheduled_berth: string | null;
   berth_code: string | null;
+  terminal_name: string | null;
   service: string | null;
   reference: string | null;
   source: string;

@@ -94,7 +94,7 @@ export default function Dashboard() {
           )}
           {(awaiting.data?.count ?? 0) > 0 && (
             <p className="small" style={{ marginTop: 12 }}>
-              <a href="/schedule">{awaiting.data!.count} more on the SLPA schedule, awaiting AIS →</a>
+              <a href="/schedule">{awaiting.data!.count} more on berthing schedules, awaiting AIS →</a>
             </p>
           )}
         </section>

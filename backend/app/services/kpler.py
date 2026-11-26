@@ -33,7 +33,7 @@ from app.models import PortCall, ScheduledCall, Vessel
 from app.services.ingest import record_source, utcnow
 from app.services.lifecycle import ACTIVE
 from app.services import quota, slpa
-from app.services.slpa import SOURCE as SLPA_SOURCE
+from app.services.slpa import SHEET_TERMINALS
 from app.services.slpa import STALE_ROW
 
 log = logging.getLogger(__name__)
@@ -134,7 +134,7 @@ def _upsert_call(db: Session, v: Vessel, eta: datetime | None, terminal: str | N
                  ref: str | None, now: datetime) -> bool | None:
     """Open or refresh the Colombo call. True = opened, False = refreshed, None = left alone (SLPA owns it)."""
     call = db.scalar(select(PortCall).where(PortCall.vessel_id == v.id, PortCall.status.in_(ACTIVE)))
-    if call is not None and call.source == SLPA_SOURCE:
+    if call is not None and call.source in SHEET_TERMINALS:
         return None
     if not (v.colombo_bound and (v.colombo_bound_basis or "").startswith("Port schedule")):
         v.colombo_bound, v.colombo_bound_basis = True, BASIS

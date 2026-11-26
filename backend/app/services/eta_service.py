@@ -16,5 +16,6 @@ def eta_for_vessel(db: Session, v: Vessel, now: datetime) -> EtaResult:
     sogs = [s for (s,) in db.execute(select(Position.sog).where(
         Position.vessel_id == v.id, Position.observed_at >= now - timedelta(hours=3))
         .order_by(Position.observed_at.desc()).limit(40)).all()]
-    base = predict_eta(v.lat, v.lon, v.sog, v.position_at, sogs, now, get_settings().stale_after_minutes)
+    base = predict_eta(v.lat, v.lon, v.sog, v.position_at, sogs, now, get_settings().stale_after_minutes,
+                       reported_eta=v.reported_eta)
     return apply_model(base, v, sogs)

@@ -15,7 +15,7 @@ function ShipRow({ c, mode }: { c: PortCall; mode: "alongside" | "queue" | "upco
       <div>
         <a className="vessel-link" href={`/vessel/${c.vessel.imo ?? c.vessel.mmsi}`}>{c.vessel.name}</a>
         <span className="muted small" style={{ display: "block" }}>
-          {c.vessel.category_label}{c.berth_code ? ` · berth ${c.berth_code}` : ""}
+          {c.vessel.category_label}{mode !== "alongside" && c.terminal_name ? ` · ${c.terminal_name}` : ""}{c.berth_code ? ` · berth ${c.berth_code}` : ""}
         </span>
       </div>
       <div style={{ textAlign: "right" }}>
@@ -43,15 +43,27 @@ export default function BerthMonitor() {
 
       <section aria-labelledby="h-terms">
         <h2 id="h-terms" style={{ marginBottom: 12 }}>Alongside{d ? ` (${d.alongside})` : ""}</h2>
-        {!d ? <p className="empty">Loading…</p> : d.terminals.length === 0 ? (
-          <div className="card"><p className="empty">No vessels are currently detected alongside.</p></div>
-        ) : (
+        {!d ? <p className="empty">Loading…</p> : (
           <div className="terminals">
             {d.terminals.map((t) => (
               <article className="card terminal" key={t.name}>
                 <div className="head"><h3>{t.name}</h3><span className="pill">{t.count} vessel{t.count === 1 ? "" : "s"}</span></div>
                 <div className="occupancy" aria-hidden="true"><span style={{ width: `${(t.count / maxCount) * 100}%` }} /></div>
+                {t.count === 0 && <p className="empty">No vessel detected alongside.</p>}
                 {t.vessels.map((c) => <ShipRow key={c.id} c={c} mode="alongside" />)}
+                {t.listed.length > 0 && <h4 className="small muted">On the berthing sheet (not confirmed by AIS)</h4>}
+                {t.listed.map((s) => (
+                  <div key={s.name} className="ship-row">
+                    <div>
+                      <strong>{s.name}</strong>
+                      <span className="muted small" style={{ display: "block" }}>{s.berth_code ? `berth ${s.berth_code}` : "berth not listed"} · {s.source}</span>
+                    </div>
+                    <div style={{ textAlign: "right" }}>
+                      <span className="small muted" style={{ display: "block" }}>{s.scheduled_berth ? "Scheduled berthing" : s.eta ? "Sheet arrival" : "Sheet status"}</span>
+                      <b className="mono">{s.scheduled_berth ? fmtTime(s.scheduled_berth) : s.eta ? fmtTime(s.eta) : "AT BERTH"}</b>
+                    </div>
+                  </div>
+                ))}
               </article>
             ))}
           </div>
@@ -81,7 +93,7 @@ export default function BerthMonitor() {
                     <div>
                       <strong>{s.name}</strong>
                       <span className="muted small" style={{ display: "block" }}>
-                        Awaiting AIS{s.berth_code ? ` · berth ${s.berth_code}` : ""}{s.service ? ` · ${s.service}` : ""} · {s.label}
+                        Awaiting AIS{s.terminal_name ? ` · ${s.terminal_name}` : ""}{s.berth_code ? ` · berth ${s.berth_code}` : ""}{s.service ? ` · ${s.service}` : ""} · {s.label}
                       </span>
                     </div>
                     <div style={{ textAlign: "right" }}>
