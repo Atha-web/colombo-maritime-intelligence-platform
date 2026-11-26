@@ -100,7 +100,7 @@ adding a paid catalogue or port-call API means writing one more adapter that emi
 ## Before a public launch (checklist)
 
 * Confirm licence terms for display, caching and redistribution of every feed you enable. A working API key is not a licence.
-* Replace the community OpenStreetMap tile server (`NEXT_PUBLIC_TILE_URL`) if you expect real traffic.
+* The map uses MapLibre GL with the free OpenFreeMap style (no API key, no SLA). Set `NEXT_PUBLIC_MAP_STYLE_URL` to use another MapLibre style.
 * Replace the approximate geofences in `backend/app/geo.py` with surveyed or SLPA-supplied geometry.
 * Use PostgreSQL, a strong password, HTTPS, restricted `CORS_ORIGINS`, and the nginx rate limits. Back up the database.
 * Obtain authorised SLPA/terminal data to turn inferred berth/departure times into official ones.

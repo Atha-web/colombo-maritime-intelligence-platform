@@ -1,6 +1,6 @@
 """Geodesy helpers, approximate Colombo geofences and a simple sea-route model.
 
-IMPORTANT: the polygons below are *approximate* hand-drawn boxes, not surveyed port limits.
+IMPORTANT: the polygons below are *approximate* hand-drawn outlines, not surveyed port limits.
 They are used only to label events as "inferred from AIS". Replace them with authorised
 SLPA geometry before relying on them operationally (PRD: do not treat a radius as a boundary).
 """
@@ -17,8 +17,12 @@ APPROACH_RADIUS_NM = 25.0
 
 Point = tuple[float, float]  # (lat, lon)
 
-HARBOUR_POLYGON: list[Point] = [(6.930, 79.836), (6.972, 79.836), (6.972, 79.858), (6.930, 79.858)]
-ANCHORAGE_POLYGON: list[Point] = [(6.880, 79.720), (7.030, 79.720), (7.030, 79.832), (6.880, 79.832)]
+# The western side follows the South Harbour breakwater as mapped by OpenStreetMap (read 2026-11-26).
+HARBOUR_POLYGON: list[Point] = [
+    (6.9300, 79.8360), (6.9415, 79.8360), (6.9415, 79.8238), (6.9448, 79.8220), (6.9578, 79.8220),
+    (6.9662, 79.8310), (6.9720, 79.8360), (6.9720, 79.8580), (6.9300, 79.8580),
+]
+ANCHORAGE_POLYGON: list[Point] = [(6.880, 79.720), (7.030, 79.720), (7.030, 79.820), (6.880, 79.820)]
 
 GEOFENCES = [
     {"name": "Colombo harbour (approx.)", "type": "harbour", "polygon": HARBOUR_POLYGON, "approximate": True},

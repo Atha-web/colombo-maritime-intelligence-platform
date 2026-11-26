@@ -1,71 +1,85 @@
 "use client";
 
-import L from "leaflet";
-import "leaflet/dist/leaflet.css";
-import Link from "next/link";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Circle, CircleMarker, MapContainer, Marker, Polygon, Polyline, Popup, TileLayer, Tooltip, useMap } from "react-leaflet";
+import * as maplibregl from "maplibre-gl";
+import "maplibre-gl/dist/maplibre-gl.css";
+import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { fmtAge, fmtNum, STATUS_COLORS, TRANSIT_COLOR } from "@/lib/format";
-import type { Geofences, MapVessel, TrackPoint } from "@/lib/types";
+import { boundsOf, circleRing, COLOMBO, iconName, inboundShips, isColomboShip, LngLat, MapViewName, vesselFeatures } from "@/lib/map";
+import type { MapVessel, TrackPoint } from "@/lib/types";
 
-const COLOMBO: [number, number] = [6.9514, 79.8478];
-// The community OSM tile server has a usage policy and no SLA. Point NEXT_PUBLIC_TILE_URL at a
-// commercial or self-hosted provider before significant public traffic.
-const TILE_URL = process.env.NEXT_PUBLIC_TILE_URL || "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
-const NM_TO_M = 1852;
+// OpenFreeMap needs no API key and has no SLA. NEXT_PUBLIC_MAP_STYLE_URL accepts any MapLibre style URL.
+const STYLE_URL = process.env.NEXT_PUBLIC_MAP_STYLE_URL || "https://tiles.openfreemap.org/styles/liberty";
+// The bundler cannot find MapLibre's worker by itself: this publishes it as a static file.
+maplibregl.setWorkerUrl(new URL("maplibre-gl/dist/maplibre-gl-worker.mjs", import.meta.url).toString());
 
-const iconCache = new Map<string, L.DivIcon>();
-function shipIcon(color: string, rotation: number, stationary: boolean, stale: boolean, selected: boolean): L.DivIcon {
-  const rot = Math.round(rotation / 10) * 10;
-  const key = `${color}|${rot}|${stationary}|${stale}|${selected}`;
-  let icon = iconCache.get(key);
-  if (!icon) {
-    const size = selected ? 30 : 22;
-    const opacity = stale ? 0.45 : 1;
-    const shape = stationary
-      ? `<circle cx="12" cy="12" r="5.5" fill="${color}" stroke="#fff" stroke-width="2"/>`
-      : `<path d="M12 2 L19 21 L12 17 L5 21 Z" fill="${color}" stroke="#fff" stroke-width="1.6" stroke-linejoin="round" transform="rotate(${rot} 12 12)"/>`;
-    const ring = selected ? `<circle cx="12" cy="12" r="11" fill="none" stroke="${color}" stroke-width="2"/>` : "";
-    icon = L.divIcon({
-      className: "ship-icon",
-      html: `<svg width="${size}" height="${size}" viewBox="0 0 24 24" style="opacity:${opacity}" aria-hidden="true">${ring}${shape}</svg>`,
-      iconSize: [size, size], iconAnchor: [size / 2, size / 2], popupAnchor: [0, -size / 2],
-    });
-    iconCache.set(key, icon);
+const COLOMBO_ZOOM = 10;
+const VIEWS: { id: MapViewName; label: string }[] = [
+  { id: "colombo", label: "Colombo" }, { id: "inbound", label: "Inbound" }, { id: "world", label: "World" },
+];
+
+const empty: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
+
+/** Ship markers are drawn once per colour: an arrow when moving, a dot when stopped. */
+function shipImage(color: string, stationary: boolean): ImageData {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 48;
+  const ctx = canvas.getContext("2d")!;
+  ctx.scale(2, 2);
+  const shape = new Path2D(stationary ? "M12 6.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11Z" : "M12 2L19 21L12 17L5 21Z");
+  ctx.fillStyle = color;
+  ctx.strokeStyle = "#fff";
+  ctx.lineJoin = "round";
+  ctx.lineWidth = 1.8;
+  ctx.fill(shape);
+  ctx.stroke(shape);
+  return ctx.getImageData(0, 0, 48, 48);
+}
+
+/** Built from DOM nodes, never HTML strings: names and destinations are typed by ship crews. */
+function popupContent(v: MapVessel): HTMLElement {
+  const box = document.createElement("div");
+  const line = (text: string, tag = "div", className = "") => {
+    const el = box.appendChild(document.createElement(tag));
+    el.textContent = text;
+    el.className = className;
+    return el;
+  };
+  line(v.name, "strong");
+  line(v.imo ? `IMO ${v.imo}` : `MMSI ${v.mmsi}`);
+  line(`${fmtNum(v.sog, 1, " kn")} · course ${fmtNum(v.cog, 0, "°")}`);
+  line(`Destination: ${v.destination || "not reported"}${v.lk_port && !v.colombo_bound ? ` (Sri Lanka: ${v.lk_port})` : ""}`);
+  line(`${v.stale ? "STALE · " : ""}seen ${fmtAge((Date.now() - new Date(v.observed_at).getTime()) / 60000)}`, "div", "muted");
+  (line("Open vessel page", "a") as HTMLAnchorElement).href = `/vessel/${encodeURIComponent(v.imo ?? v.mmsi)}`;
+  return box;
+}
+
+function addLayers(map: maplibregl.Map) {
+  for (const color of new Set([...Object.values(STATUS_COLORS), TRANSIT_COLOR])) {
+    for (const stationary of [true, false]) map.addImage(iconName(color, stationary), shipImage(color, stationary), { pixelRatio: 2 });
   }
-  return icon;
+  for (const id of ["zones", "track", "port", "ships"]) map.addSource(id, { type: "geojson", data: empty });
+  const zoneColor: maplibregl.ExpressionSpecification = ["match", ["get", "kind"], "harbour", "#16a34a", "approach", "#64748b", "#d97706"];
+  map.addLayer({ id: "zone-fill", type: "fill", source: "zones", paint: { "fill-color": zoneColor, "fill-opacity": ["match", ["get", "kind"], "approach", 0.04, 0.12] } });
+  map.addLayer({ id: "zone-line", type: "line", source: "zones", paint: { "line-color": zoneColor, "line-width": 1.5, "line-dasharray": [3, 3] } });
+  map.addLayer({ id: "track", type: "line", source: "track", paint: { "line-color": "#0a7c8c", "line-width": 3, "line-opacity": 0.8 } });
+  map.addLayer({ id: "port", type: "circle", source: "port", paint: { "circle-radius": 5, "circle-color": "#fff", "circle-stroke-color": "#0b2a4a", "circle-stroke-width": 2 } });
+  map.addLayer({
+    id: "ship-ring", type: "circle", source: "ships", filter: ["get", "selected"],
+    paint: { "circle-radius": 16, "circle-opacity": 0, "circle-stroke-color": "#0b2a4a", "circle-stroke-width": 2 },
+  });
+  map.addLayer({
+    id: "ships", type: "symbol", source: "ships",
+    layout: {
+      "icon-image": ["get", "icon"], "icon-rotate": ["get", "rotation"], "icon-rotation-alignment": "map",
+      "icon-size": ["case", ["get", "selected"], 1.3, 1], "icon-allow-overlap": true, "icon-ignore-placement": true,
+      "symbol-sort-key": ["get", "order"],
+    },
+    paint: { "icon-opacity": ["get", "opacity"] },
+  });
 }
 
-function FlyTo({ target }: { target: [number, number] | null }) {
-  const map = useMap();
-  useEffect(() => {
-    if (target) map.flyTo(target, Math.max(map.getZoom(), 9), { duration: 0.8 });
-  }, [target, map]);
-  return null;
-}
-
-function FitBounds({ points }: { points: [number, number][] }) {
-  const map = useMap();
-  const sig = points.length ? `${points.length}:${points[0]}:${points[points.length - 1]}` : "";
-  useEffect(() => {
-    if (points.length > 1) map.fitBounds(L.latLngBounds(points), { padding: [40, 40], maxZoom: 9 });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sig, map]);
-  return null;
-}
-
-/** Dashboard view: once vessels first arrive, frame them (plus Colombo) so ships outside the default view aren't missed. */
-function FitOnFirstData({ points }: { points: [number, number][] }) {
-  const map = useMap();
-  const done = useRef(false);
-  useEffect(() => {
-    if (done.current || points.length === 0) return;
-    done.current = true;
-    map.fitBounds(L.latLngBounds([...points, COLOMBO]), { padding: [40, 40], maxZoom: 8 });
-  }, [points, map]);
-  return null;
-}
+const setData = (map: maplibregl.Map, id: string, data: GeoJSON.GeoJSON) => (map.getSource(id) as maplibregl.GeoJSONSource).setData(data);
 
 export type VesselMapProps = {
   vessels: MapVessel[];
@@ -73,79 +87,143 @@ export type VesselMapProps = {
   onSelect?: (mmsi: string) => void;
   track?: TrackPoint[];
   height?: number | string;
-  fit?: boolean;        // fit the view to the track + vessel + port (vessel page)
+  fit?: boolean;        // fit the view to the track + vessel + port (vessel page); otherwise show the view switch
   showZones?: boolean;
 };
 
 export default function VesselMap({ vessels, selected, onSelect, track, height = 520, fit = false, showZones = true }: VesselMapProps) {
-  const [zones, setZones] = useState<Geofences | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+  const [map, setMap] = useState<maplibregl.Map | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [view, setView] = useState<MapViewName>("colombo");
+  const [colomboOnly, setColomboOnly] = useState(false);
+  const [offScreen, setOffScreen] = useState(false); // no ship is inside the Colombo view
+  const latest = useRef({ vessels, onSelect });
+  latest.current = { vessels, onSelect };
+
   useEffect(() => {
-    if (!showZones) return;
+    let m: maplibregl.Map;
+    try {
+      m = new maplibregl.Map({
+        container: box.current!, style: STYLE_URL, center: COLOMBO, zoom: fit ? 6 : COLOMBO_ZOOM,
+        dragRotate: false, pitchWithRotate: false, attributionControl: { compact: true },
+      });
+    } catch {
+      setFailed(true); // no WebGL
+      return;
+    }
+    m.touchZoomRotate.disableRotation();
+    m.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
+    m.addControl(new maplibregl.ScaleControl({ unit: "nautical" }), "bottom-right");
+    const popup = new maplibregl.Popup({ offset: 12 });
+    const hover = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 8 });
+    m.once("load", () => {
+      addLayers(m);
+      setData(m, "port", { type: "Feature", geometry: { type: "Point", coordinates: COLOMBO }, properties: {} });
+      setMap(m);
+    });
+    m.on("click", "ships", (e) => {
+      const v = latest.current.vessels.find((x) => x.mmsi === e.features?.[0]?.properties.mmsi);
+      if (!v) return;
+      popup.setLngLat([v.lon, v.lat]).setDOMContent(popupContent(v)).addTo(m);
+      latest.current.onSelect?.(v.mmsi);
+    });
+    m.on("mouseenter", "ships", () => { m.getCanvas().style.cursor = "pointer"; });
+    m.on("mouseleave", "ships", () => { m.getCanvas().style.cursor = ""; });
+    for (const layer of ["zone-fill", "port"]) {
+      m.on("mousemove", layer, (e) => {
+        const name = layer === "port" ? "Port of Colombo (reference point)" : e.features?.[0]?.properties.name;
+        hover.setLngLat(e.lngLat).setText(String(name)).addTo(m);
+      });
+      m.on("mouseleave", layer, () => hover.remove());
+    }
+    return () => { setMap(null); m.remove(); };
+  }, [fit]);
+
+  const shown = colomboOnly ? vessels.filter(isColomboShip) : vessels;
+
+  useEffect(() => {
+    if (map) setData(map, "ships", vesselFeatures(colomboOnly ? vessels.filter(isColomboShip) : vessels, selected));
+  }, [map, vessels, selected, colomboOnly]);
+
+  useEffect(() => {
+    if (!map || !showZones) return;
     const c = new AbortController();
-    api.geofences(c.signal).then(setZones).catch(() => undefined);
+    api.geofences(c.signal).then((g) => {
+      const zone = (name: string, kind: string, ring: LngLat[]): GeoJSON.Feature => ({
+        type: "Feature", properties: { name, kind }, geometry: { type: "Polygon", coordinates: [ring] },
+      });
+      setData(map, "zones", {
+        type: "FeatureCollection",
+        features: [ // largest first, so hovering names the smallest zone under the pointer
+          zone(`Approximate ${g.approach_radius_nm} nm approach zone`, "approach", circleRing(COLOMBO, g.approach_radius_nm)),
+          ...g.zones.map((z) => zone(`${z.name}: not surveyed port limits`, z.type, [...z.polygon, z.polygon[0]].map(([lat, lon]): LngLat => [lon, lat]))),
+        ],
+      });
+    }).catch(() => undefined);
     return () => c.abort();
-  }, [showZones]);
+  }, [map, showZones]);
 
-  const flyTarget = useMemo(() => {
-    const v = vessels.find((x) => x.mmsi === selected);
-    return !fit && v ? ([v.lat, v.lon] as [number, number]) : null;
-  }, [selected, vessels, fit]);
+  useEffect(() => {
+    if (!map) return;
+    const line = (track ?? []).map((p): LngLat => [p.lon, p.lat]);
+    setData(map, "track", line.length > 1 ? { type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: line } } : empty);
+  }, [map, track]);
 
-  const fitPoints = useMemo<[number, number][]>(() => {
-    if (!fit) return [];
-    return [...(track ?? []).map((p) => [p.lat, p.lon] as [number, number]), ...vessels.map((v) => [v.lat, v.lon] as [number, number]), COLOMBO];
-  }, [fit, track, vessels]);
+  // Vessel page: frame the track, the ship and Colombo, again only when they change.
+  const fitPoints: LngLat[] = fit ? [...(track ?? []).map((p): LngLat => [p.lon, p.lat]), ...vessels.map((v): LngLat => [v.lon, v.lat]), COLOMBO] : [];
+  const fitSig = `${fitPoints.length}:${fitPoints[0]}:${fitPoints[fitPoints.length - 1]}`;
+  useEffect(() => {
+    const bounds = boundsOf(fitPoints);
+    if (map && fit && fitPoints.length > 1 && bounds) map.fitBounds(bounds, { padding: 40, maxZoom: 9, duration: 0 });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [map, fit, fitSig]);
 
-  const allPoints = useMemo<[number, number][]>(() => (fit ? [] : vessels.map((v) => [v.lat, v.lon] as [number, number])), [fit, vessels]);
+  const show = (next: MapViewName) => {
+    setView(next);
+    if (!map) return;
+    if (next === "colombo") map.flyTo({ center: COLOMBO, zoom: COLOMBO_ZOOM });
+    else if (next === "world") map.flyTo({ center: [40, 15], zoom: 0.8 });
+    else {
+      const bounds = boundsOf([...inboundShips(vessels).map((v): LngLat => [v.lon, v.lat]), COLOMBO]);
+      if (bounds) map.fitBounds(bounds, { padding: 50, maxZoom: 8 });
+    }
+  };
+
+  // Follow a ship picked in a list (not one clicked on the map, which is already in view).
+  useEffect(() => {
+    const v = latest.current.vessels.find((x) => x.mmsi === selected);
+    if (map && !fit && v && !map.getBounds().contains([v.lon, v.lat])) map.flyTo({ center: [v.lon, v.lat], zoom: Math.max(map.getZoom(), 7) });
+  }, [map, selected, fit]);
+
+  useEffect(() => {
+    if (!map || fit) return;
+    const check = () => {
+      const area = map.getBounds();
+      setOffScreen(vessels.length > 0 && !vessels.some((v) => area.contains([v.lon, v.lat])));
+    };
+    check();
+    map.on("moveend", check);
+    return () => { map.off("moveend", check); };
+  }, [map, vessels, fit]);
 
   return (
     <div className="map-frame" style={{ height }}>
-      <MapContainer center={COLOMBO} zoom={fit ? 7 : 7} minZoom={2} worldCopyJump scrollWheelZoom className="leaflet-map"
-                    aria-label="Map of vessels near Colombo">
-        <FitOnFirstData points={allPoints} />
-        <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' url={TILE_URL} />
-        {zones && (
-          <>
-            <Circle center={COLOMBO} radius={zones.approach_radius_nm * NM_TO_M}
-                    pathOptions={{ color: "#64748b", weight: 1, dashArray: "6 6", fillOpacity: 0.03 }}>
-              <Tooltip sticky>Approximate {zones.approach_radius_nm} nm approach zone</Tooltip>
-            </Circle>
-            {zones.zones.map((z) => (
-              <Polygon key={z.name} positions={z.polygon}
-                       pathOptions={{ color: z.type === "harbour" ? "#16a34a" : "#d97706", weight: 1.5, dashArray: "4 4", fillOpacity: 0.12 }}>
-                <Tooltip sticky>{z.name}: not surveyed port limits</Tooltip>
-              </Polygon>
-            ))}
-          </>
-        )}
-        <CircleMarker center={COLOMBO} radius={5} pathOptions={{ color: "#0b2a4a", fillColor: "#fff", fillOpacity: 1, weight: 2 }}>
-          <Tooltip>Port of Colombo (reference point)</Tooltip>
-        </CircleMarker>
+      <div ref={box} className="map-canvas" role="region" aria-label="Map of vessels near Colombo" />
+      {!map && <div className="map-loading">{failed ? "The map needs WebGL, which this browser does not provide. The ship lists below still work." : "Loading map…"}</div>}
 
-        {track && track.length > 1 && (
-          <Polyline positions={track.map((p) => [p.lat, p.lon] as [number, number])} pathOptions={{ color: "#0a7c8c", weight: 3, opacity: 0.8 }} />
-        )}
-
-        {vessels.map((v) => {
-          const color = (v.call_status && STATUS_COLORS[v.call_status]) || TRANSIT_COLOR;
-          const stationary = (v.sog ?? 0) < 0.5;
-          return (
-            <Marker key={v.mmsi} position={[v.lat, v.lon]} icon={shipIcon(color, v.heading ?? v.cog ?? 0, stationary, v.stale, v.mmsi === selected)}
-                    eventHandlers={{ click: () => onSelect?.(v.mmsi) }} keyboard title={v.name} alt={v.name} zIndexOffset={v.mmsi === selected ? 1000 : 0}>
-              <Popup>
-                <strong>{v.name}</strong><br />
-                {v.imo ? `IMO ${v.imo}` : `MMSI ${v.mmsi}`}<br />
-                {fmtNum(v.sog, 1, " kn")} · course {fmtNum(v.cog, 0, "°")}<br />
-                Destination: {v.destination || "not reported"}{v.lk_port && !v.colombo_bound ? ` (Sri Lanka: ${v.lk_port})` : ""}<br />
-                <span className="muted">{v.stale ? "STALE · " : ""}seen {fmtAge((Date.now() - new Date(v.observed_at).getTime()) / 60000)}</span><br />
-                <Link href={`/vessel/${v.imo ?? v.mmsi}`}>Open vessel page</Link>
-              </Popup>
-            </Marker>
-          );
-        })}
-        <FlyTo target={flyTarget} />
-        {fit && <FitBounds points={fitPoints} />}
-      </MapContainer>
+      {!fit && (
+        <div className="map-controls">
+          <div className="map-views" role="group" aria-label="Map view">
+            {VIEWS.map((v) => <button key={v.id} type="button" aria-pressed={view === v.id} onClick={() => show(v.id)}>{v.label}</button>)}
+          </div>
+          <label className="map-filter">
+            <input type="checkbox" checked={colomboOnly} onChange={(e) => setColomboOnly(e.target.checked)} />
+            Colombo ships only{colomboOnly ? ` (${shown.length})` : ""}
+          </label>
+          {offScreen && <p className="map-note" role="status">No AIS positions in this area. That does not mean no ships are here: the feed may not cover it.</p>}
+        </div>
+      )}
 
       <div className="legend" aria-label="Map legend">
         {[["expected", "Inbound"], ["anchorage", "At anchorage"], ["berthed", "At berth"], ["departing", "Departing"]].map(([k, label]) => (

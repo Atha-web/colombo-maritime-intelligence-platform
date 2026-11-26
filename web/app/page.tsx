@@ -59,7 +59,7 @@ export default function Dashboard() {
             <Freshness ageSeconds={ageSeconds} />
           </div>
           {live.error && <p className="notice error" role="alert">{live.error}</p>}
-          <MapView vessels={live.vessels} selected={selected} onSelect={setSelected} height={560} />
+          <MapView vessels={live.vessels} selected={selected} onSelect={setSelected} height="clamp(520px, 75vh, 780px)" />
           <p className="muted small" style={{ marginTop: 10 }}>
             {live.mode === "live" ? "Live push updates" : live.mode === "polling" ? "Refreshing every 30 s" : "Connecting…"}
             {live.updatedAt ? ` · updated ${fmtAge((Date.now() - live.updatedAt) / 60000)}` : ""}

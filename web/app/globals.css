@@ -197,13 +197,23 @@ td .sub { color: var(--muted); font-size: 0.76rem; display: block; margin-top: 1
 
 /* ---------- Map ---------- */
 .map-frame { position: relative; border-radius: 12px; overflow: hidden; border: 1px solid var(--border); background: var(--surface-2); }
-.map-frame .leaflet-container { height: 100%; width: 100%; font: inherit; }
+.map-canvas { height: 100%; width: 100%; }
+.map-frame .maplibregl-map { position: absolute; inset: 0; font: inherit; }
 .map-loading { height: 100%; display: grid; place-items: center; color: var(--muted); }
-.legend { position: absolute; z-index: 800; bottom: 10px; left: 10px; background: rgba(255, 255, 255, 0.94); border: 1px solid var(--border); border-radius: 10px; padding: 7px 10px; font-size: 0.74rem; display: grid; gap: 3px; box-shadow: var(--shadow-sm); }
+.map-frame .map-canvas ~ .map-loading { position: absolute; inset: 0; padding: 20px; text-align: center; }
+.map-controls { position: absolute; z-index: 5; top: 10px; left: 10px; display: grid; gap: 6px; justify-items: start; max-width: calc(100% - 70px); }
+.map-views { display: inline-flex; gap: 4px; padding: 4px; border-radius: 12px; background: rgba(255, 255, 255, 0.94); border: 1px solid var(--border); box-shadow: var(--shadow-sm); }
+.map-views button { background: none; border: 0; color: var(--muted); padding: 6px 12px; border-radius: 9px; font-size: 0.84rem; font-weight: 650; }
+.map-views button[aria-pressed="true"] { background: var(--brand); color: #fff; }
+.map-filter, .map-note { background: rgba(255, 255, 255, 0.94); border: 1px solid var(--border); border-radius: 10px; padding: 5px 10px; font-size: 0.78rem; box-shadow: var(--shadow-sm); }
+.map-filter { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+.map-note { margin: 0; max-width: 260px; }
+.legend { position: absolute; z-index: 5; bottom: 10px; left: 10px; background: rgba(255, 255, 255, 0.94); border: 1px solid var(--border); border-radius: 10px; padding: 7px 10px; font-size: 0.74rem; display: grid; gap: 3px; box-shadow: var(--shadow-sm); }
 .legend span { display: flex; align-items: center; gap: 6px; }
 .live-pill { position: absolute; z-index: 800; top: 10px; right: 10px; background: rgba(255, 255, 255, 0.94); border: 1px solid var(--border); border-radius: 999px; padding: 4px 11px; font-size: 0.74rem; display: flex; gap: 6px; align-items: center; box-shadow: var(--shadow-sm); }
-.ship-icon { background: none; border: 0; }
-.leaflet-popup-content { margin: 10px 12px; font-size: 0.85rem; line-height: 1.45; }
+.maplibregl-popup { z-index: 10; }
+.maplibregl-popup-content { font-size: 0.85rem; line-height: 1.45; }
+.maplibregl-popup-content a { display: block; }
 
 /* ---------- Timeline ---------- */
 .timeline { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; }

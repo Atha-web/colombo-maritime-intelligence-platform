@@ -23,7 +23,10 @@ def test_point_in_polygon():
 
 
 @pytest.mark.parametrize("lat,lon,zone", [
-    (6.95, 79.845, "harbour"), (6.95, 79.78, "anchorage"), (7.20, 79.90, "approach"), (5.0, 85.0, "outside")])
+    (6.95, 79.845, "harbour"), (6.95, 79.78, "anchorage"),
+    (6.950, 79.830, "harbour"), (6.960, 79.829, "harbour"), (6.950, 79.823, "harbour"),  # South Harbour
+    (6.950, 79.815, "anchorage"),  # just outside its breakwater
+    (7.20, 79.90, "approach"), (5.0, 85.0, "outside")])
 def test_zone_of(lat, lon, zone):
     assert zone_of(lat, lon) == zone
 
