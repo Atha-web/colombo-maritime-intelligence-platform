@@ -22,6 +22,7 @@ function ShipRow({ c, mode }: { c: PortCall; mode: "alongside" | "queue" | "upco
         <span className="small muted" style={{ display: "block" }}>{whenLabel}</span>
         <b className="mono">{when ? fmtTime(when) : "—"}</b>
         {when && <span className="small muted" style={{ display: "block" }}>{fmtRelative(when)}</span>}
+        {mode === "upcoming" && c.berth_overdue && <span className="small muted" style={{ display: "block" }}>Overdue, awaiting confirmation</span>}
         <DelayPill minutes={c.berth_delay_minutes} projected={c.berth_delay_basis === "predicted"} />
       </div>
     </div>

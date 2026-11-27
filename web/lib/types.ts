@@ -64,6 +64,7 @@ export type PortCall = {
   eta: Estimate | null;
   eta_ml: Estimate | null;
   eta_ml_note: string | null;
+  berth_overdue: boolean;
   arrival_actual: string | null;
   anchorage_entry_actual: string | null;
   berth: Estimate | null;

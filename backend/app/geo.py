@@ -20,9 +20,13 @@ Point = tuple[float, float]  # (lat, lon)
 # The western side follows the South Harbour breakwater as mapped by OpenStreetMap (read 2026-11-26).
 HARBOUR_POLYGON: list[Point] = [
     (6.9300, 79.8360), (6.9415, 79.8360), (6.9415, 79.8238), (6.9448, 79.8220), (6.9578, 79.8220),
-    (6.9662, 79.8310), (6.9720, 79.8360), (6.9720, 79.8580), (6.9300, 79.8580),
+    (6.9662, 79.8310), (6.9662, 79.8580), (6.9300, 79.8580),
 ]
-ANCHORAGE_POLYGON: list[Point] = [(6.880, 79.720), (7.030, 79.720), (7.030, 79.820), (6.880, 79.820)]
+# Its eastern side follows the harbour's western edge, so the two neither overlap nor leave a gap there.
+ANCHORAGE_POLYGON: list[Point] = [
+    (6.880, 79.720), (7.030, 79.720), (7.030, 79.832), (6.9662, 79.832), (6.9662, 79.8310), (6.9578, 79.8220),
+    (6.9448, 79.8220), (6.9415, 79.8238), (6.9415, 79.832), (6.880, 79.832),
+]
 
 GEOFENCES = [
     {"name": "Colombo harbour (approx.)", "type": "harbour", "polygon": HARBOUR_POLYGON, "approximate": True},

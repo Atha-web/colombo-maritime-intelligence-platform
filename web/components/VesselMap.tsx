@@ -5,7 +5,7 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { fmtAge, fmtNum, STATUS_COLORS, TRANSIT_COLOR } from "@/lib/format";
-import { boundsOf, circleRing, COLOMBO, iconName, inboundShips, isColomboShip, LngLat, MapViewName, vesselFeatures } from "@/lib/map";
+import { boundsOf, circleRing, COLOMBO, fallBackIfStyleFails, iconName, inboundShips, isColomboShip, LngLat, MapViewName, vesselFeatures } from "@/lib/map";
 import type { MapVessel, TrackPoint } from "@/lib/types";
 
 // OpenFreeMap needs no API key and has no SLA. NEXT_PUBLIC_MAP_STYLE_URL accepts any MapLibre style URL.
@@ -95,6 +95,7 @@ export default function VesselMap({ vessels, selected, onSelect, track, height =
   const box = useRef<HTMLDivElement>(null);
   const [map, setMap] = useState<maplibregl.Map | null>(null);
   const [failed, setFailed] = useState(false);
+  const [plain, setPlain] = useState(false); // the background map style could not be loaded
   const [view, setView] = useState<MapViewName>("colombo");
   const [colomboOnly, setColomboOnly] = useState(false);
   const [offScreen, setOffScreen] = useState(false); // no ship is inside the Colombo view
@@ -112,6 +113,7 @@ export default function VesselMap({ vessels, selected, onSelect, track, height =
       setFailed(true); // no WebGL
       return;
     }
+    const stopWaiting = fallBackIfStyleFails(m, () => setPlain(true));
     m.touchZoomRotate.disableRotation();
     m.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
     m.addControl(new maplibregl.ScaleControl({ unit: "nautical" }), "bottom-right");
@@ -137,7 +139,7 @@ export default function VesselMap({ vessels, selected, onSelect, track, height =
       });
       m.on("mouseleave", layer, () => hover.remove());
     }
-    return () => { setMap(null); m.remove(); };
+    return () => { stopWaiting(); setMap(null); m.remove(); };
   }, [fit]);
 
   const shown = colomboOnly ? vessels.filter(isColomboShip) : vessels;
@@ -224,6 +226,8 @@ export default function VesselMap({ vessels, selected, onSelect, track, height =
           {offScreen && <p className="map-note" role="status">No AIS positions in this area. That does not mean no ships are here: the feed may not cover it.</p>}
         </div>
       )}
+
+      {plain && <p className="map-note map-plain" role="status">Background map unavailable. Ships are shown on a plain background.</p>}
 
       <div className="legend" aria-label="Map legend">
         {[["expected", "Inbound"], ["anchorage", "At anchorage"], ["berthed", "At berth"], ["departing", "Departing"]].map(([k, label]) => (

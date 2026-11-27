@@ -259,3 +259,43 @@ def test_closing_live_connections_frees_the_slots_at_once():
 
     assert all(v.accepted for v in asyncio.run(reload_nine_times()))
     assert system._ws_by_ip["203.0.113.7"] == 0
+
+
+def test_an_overdue_unheard_ship_gets_no_sliding_berthing_time(db, ingestor):
+    from app.services.presenters import port_call_out
+
+    make_vessel(db, ingestor)
+    move(db, ingestor, "636000001", 1.18, 103.8, T0 - timedelta(days=4), sog=6.4)
+    apply(db, [entry(etb=T0)], now=T0 - timedelta(hours=1))
+    lifecycle.run_cycle(db, now=T0 - timedelta(hours=1))
+    call = db.scalar(select(PortCall))
+    assert call.berth_time_predicted is not None and call.departure_predicted is not None
+    for hours in (1, 6, 24):
+        now = T0 + timedelta(hours=hours)
+        lifecycle.run_cycle(db, now=now)
+        out = port_call_out(call, now, detail=True)
+        assert out.berth_overdue and out.berth is None and out.departure is None and out.eta is None
+        assert out.berth_delay_minutes is None and out.prediction_method is None
+        assert next(s for s in out.timeline if s.key == "berth").note == "Overdue, awaiting confirmation"
+
+
+def test_a_late_ship_that_is_still_being_heard_keeps_an_estimate(db, ingestor):
+    from app.services.presenters import port_call_out
+
+    make_vessel(db, ingestor)
+    move(db, ingestor, "636000001", 6.0, 78.9, T0, sog=12.0)
+    apply(db, [entry(etb=T0 - timedelta(hours=2))])
+    lifecycle.run_cycle(db, now=T0)
+    out = port_call_out(db.scalar(select(PortCall)), T0)
+    assert not out.berth_overdue and out.berth.at > T0
+
+
+def test_the_speed_window_covers_three_hours_of_frequent_reports(db, ingestor):
+    from app.services.eta_service import recent_speeds
+
+    make_vessel(db, ingestor)
+    for minute in range(170, -1, -1):
+        move(db, ingestor, "636000001", 7.0, 78.5 + (170 - minute) * 0.002, T0 - timedelta(minutes=minute),
+             sog=12.0 if minute > 60 else 6.0)
+    speeds = recent_speeds(db, db.scalar(select(Vessel)), T0)
+    assert len(speeds) == 171 and 12.0 in speeds

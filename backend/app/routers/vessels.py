@@ -16,7 +16,7 @@ from app.routers.insights import _scheduled_out
 from app.schemas import (LABEL_AIS, LABEL_ESTIMATE, LABEL_INFERRED, LABEL_OFFICIAL, SearchResponse,
                          VesselDetail)
 from app.services.ingest import utcnow
-from app.services.presenters import port_call_out, vessel_summary
+from app.services.presenters import berth_overdue, port_call_out, vessel_summary
 
 def fmt_age(delta) -> str:
     mins = int(delta.total_seconds() // 60)
@@ -85,7 +85,8 @@ def vessel_detail(identifier: str = IDENT, db: Session = Depends(get_db)) -> Ves
             result = eta_for_vessel(db, v, now)
             eta = result.to_dict()
             berthing = call.berth_time_predicted if call and call.berth_time_scheduled else None
-            if result.available and result.stale and berthing and result.eta > berthing:  # same rule as the lifecycle
+            overdue = call is not None and berth_overdue(call, now)
+            if result.available and result.stale and (overdue or berthing and result.eta > berthing):  # same rule as the lifecycle
                 eta = {"available": False, "label": LABEL_ESTIMATE,
                        "reason": "The last position is old and its estimate conflicts with the scheduled berthing."}
 

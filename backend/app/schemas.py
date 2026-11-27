@@ -72,6 +72,7 @@ class EventOut(BaseModel):
 class PortCallOut(BaseModel):
     eta_ml: Estimate | None = None  # experimental
     eta_ml_note: str | None = None  # why eta_ml is empty
+    berth_overdue: bool = False  # past its scheduled berthing with nothing newer to estimate from
     id: int
     status: str
     status_label: str

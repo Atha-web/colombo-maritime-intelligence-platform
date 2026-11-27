@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useMemo } from "react";
 import { LabelChip, StatusBadge } from "@/components/Chips";
-import { ActualCell, EstimateCell } from "@/components/EstimateCell";
+import { ActualCell, BerthCell, EstimateCell } from "@/components/EstimateCell";
 import MapView from "@/components/MapView";
 import { Timeline } from "@/components/Timeline";
 import { ApiError, api } from "@/lib/api";
@@ -130,7 +130,7 @@ export default function VesselPage() {
                     <tr><td>Arrival at port limits</td>
                       <td>{call.arrival_actual ? <ActualCell at={call.arrival_actual} /> : <EstimateCell est={call.eta} confidence={call.confidence} />}</td></tr>
                     <tr><td>Alongside (berthing)</td>
-                      <td>{call.berth_actual ? <ActualCell at={call.berth_actual} /> : <EstimateCell est={call.berth} />}</td></tr>
+                      <td>{call.berth_actual ? <ActualCell at={call.berth_actual} /> : <BerthCell call={call} />}</td></tr>
                     <tr><td>Departure from berth</td>
                       <td>{call.departure_actual ? <ActualCell at={call.departure_actual} /> : <EstimateCell est={call.departure} />}</td></tr>
                   </tbody>

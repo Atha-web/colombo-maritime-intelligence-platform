@@ -240,13 +240,21 @@ def _predict(db: Session, v: Vessel, call: PortCall, now: datetime, dur_cache: d
             base = call.berth_time_scheduled + timedelta(hours=delay[0] if delay else 0.0)
             if eta_est.available and not eta_est.stale:  # an old position must not override the port's schedule
                 base = max(base, eta_est.eta + timedelta(hours=PILOTAGE_HOURS))
-            floor = now + timedelta(minutes=45)
+            earliest = None
             if call.arrival_actual is None and v.position_at is not None:
-                floor = max(floor, eta_model.earliest_arrival(v.lat, v.lon, v.position_at) + timedelta(hours=PILOTAGE_HOURS))
-            base = max(base, floor)
-            half = timedelta(hours=max(1.0, 0.25 * (base - now).total_seconds() / 3600))
-            est, lo, hi = base, max(base - half, now + timedelta(minutes=20), floor - timedelta(minutes=25)), base + half
-            if eta_est.available and eta_est.stale and eta_est.eta > est:  # old estimate contradicts the berthing: hide it
+                earliest = eta_model.earliest_arrival(v.lat, v.lon, v.position_at) + timedelta(hours=PILOTAGE_HOURS)
+            heard = v.position_at is not None and now - v.position_at <= timedelta(minutes=get_settings().stale_after_minutes)
+            # Overdue: every time we can support has passed and nothing recent says where the ship is. "now + 45 min"
+            # would then slide forward forever, so no time is given.
+            if not heard and max(base, earliest or base, call.berth_time_scheduled) <= now:
+                est = lo = hi = None
+            else:
+                floor = max(now + timedelta(minutes=45), earliest or now)
+                base = max(base, floor)
+                half = timedelta(hours=max(1.0, 0.25 * (base - now).total_seconds() / 3600))
+                est, lo, hi = base, max(base - half, now + timedelta(minutes=20), floor - timedelta(minutes=25)), base + half
+            # An old estimate that contradicts the berthing, or outlives an overdue one, is hidden.
+            if eta_est.available and eta_est.stale and (est is None or eta_est.eta > est):
                 call.eta_predicted = call.eta_lower = call.eta_upper = None
                 methods = [m for m in methods if not m.startswith("ETA")]
                 eta_est = eta_model.EtaResult(available=False)
@@ -271,6 +279,7 @@ def _predict(db: Session, v: Vessel, call: PortCall, now: datetime, dur_cache: d
             _snapshot(db, call, "berth", est, lo, hi, berth_method, {"wait_h": round(wait.hours, 1), "basis": berth_note}, now)
         else:
             call.berth_time_predicted = call.berth_time_lower = call.berth_time_upper = None
+            call.departure_predicted = call.departure_lower = call.departure_upper = None  # it depended on the berthing
 
     # --- departure time
     base_time = call.berth_time_actual or call.berth_time_predicted
@@ -293,6 +302,8 @@ def _predict(db: Session, v: Vessel, call: PortCall, now: datetime, dur_cache: d
             call.confidence = eta_est.confidence
         else:
             call.confidence = "medium" if (wait.observed and stay.observed) else "low"
+    else:
+        call.prediction_method = call.confidence = None
 
 
 # ---------------------------------------------------------------- entry points

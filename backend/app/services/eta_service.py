@@ -14,7 +14,7 @@ from app.models import Position, Vessel
 def recent_speeds(db: Session, v: Vessel, now: datetime) -> list[float]:
     return [s for (s,) in db.execute(select(Position.sog).where(
         Position.vessel_id == v.id, Position.observed_at >= now - timedelta(hours=3))
-        .order_by(Position.observed_at.desc()).limit(40)).all()]
+        .order_by(Position.observed_at.desc())).all()]
 
 
 def eta_for_vessel(db: Session, v: Vessel, now: datetime) -> EtaResult:

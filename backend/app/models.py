@@ -175,6 +175,7 @@ class DataSource(Base):
     reject_reasons: Mapped[str | None] = mapped_column(Text)  # JSON {reason: count}, cumulative
     quota_period: Mapped[str | None] = mapped_column(String(7))  # 'YYYY-MM' the quota_used counter belongs to
     quota_used: Mapped[int | None] = mapped_column(Integer)      # API calls spent this period (metered providers)
+    last_poll_at: Mapped[datetime | None] = mapped_column(UTCDateTime)  # last metered call, successful or not
     updated_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
 

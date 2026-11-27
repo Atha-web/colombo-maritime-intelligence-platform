@@ -25,4 +25,5 @@ def spend(db: Session, source: str, kind: str, n: int, now: datetime) -> None:
     if row.quota_period != _period(now):
         row.quota_period, row.quota_used = _period(now), 0
     row.quota_used = (row.quota_used or 0) + n
+    row.last_poll_at = now
     db.flush()

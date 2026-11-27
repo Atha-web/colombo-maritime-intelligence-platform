@@ -2,7 +2,7 @@ import Link from "next/link";
 import { fmtNum, fmtRange, fmtRelative, fmtTime } from "@/lib/format";
 import type { PortCall } from "@/lib/types";
 import { LabelChip, StatusBadge } from "./Chips";
-import { ActualCell, EstimateCell } from "./EstimateCell";
+import { ActualCell, BerthCell, EstimateCell } from "./EstimateCell";
 
 export type TableKind = "arrivals" | "anchorage" | "berths" | "departures" | "schedule";
 
@@ -43,7 +43,7 @@ const mlEta: Col = {
   ) : <><span className="muted">—</span>{c.eta_ml_note && <span className="sub">{c.eta_ml_note}</span>}</>,
 };
 const distance: Col = { header: "Distance", cell: (c) => <span className="mono">{c.distance_nm != null ? `${fmtNum(c.distance_nm, 0)} nm` : "—"}</span> };
-const berthEst: Col = { header: "Predicted berthing", cell: (c) => c.berth_actual ? <ActualCell at={c.berth_actual} /> : <EstimateCell est={c.berth} /> };
+const berthEst: Col = { header: "Predicted berthing", cell: (c) => c.berth_actual ? <ActualCell at={c.berth_actual} /> : <BerthCell call={c} /> };
 const berthSched: Col = {
   header: "Scheduled vs actual berthing",
   cell: (c) => {
@@ -56,7 +56,7 @@ const berthSched: Col = {
       <>
         <span className="mono">{fmtTime(c.berth_scheduled)}</span> <LabelChip label="OFFICIAL PORT DATA" />
         <span className="sub">
-          {c.berth_actual ? `Berthed ${fmtTime(c.berth_actual)}` : c.berth?.at ? `Predicted ${fmtTime(c.berth.at)}` : "Awaiting berthing"}
+          {c.berth_actual ? `Berthed ${fmtTime(c.berth_actual)}` : c.berth?.at ? `Predicted ${fmtTime(c.berth.at)}` : c.berth_overdue ? "Overdue, awaiting confirmation" : "Awaiting berthing"}
           {verdict ? ` · ${verdict}${c.berth_delay_basis === "predicted" ? " (projected)" : ""}` : ""}
         </span>
       </>

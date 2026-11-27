@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { boundsOf, circleRing, COLOMBO, inboundShips, isColomboShip, vesselFeatures } from "./map";
+import { describe, expect, it, vi } from "vitest";
+import { boundsOf, circleRing, COLOMBO, FALLBACK_STYLE, fallBackIfStyleFails, inboundShips, isColomboShip, vesselFeatures } from "./map";
 import type { MapVessel } from "./types";
 
 const ship = (over: Partial<MapVessel>): MapVessel => ({
@@ -28,5 +28,41 @@ describe("map helpers", () => {
     const ring = circleRing(COLOMBO, 60);
     expect(ring[0]).toEqual(ring[ring.length - 1]);
     expect(Math.max(...ring.map((p) => p[1])) - COLOMBO[1]).toBeCloseTo(1, 5); // 60 nm is one degree of latitude
+  });
+});
+
+describe("map style fallback", () => {
+  const fake = () => {
+    const handlers: Record<string, () => void> = {};
+    const styles: unknown[] = [];
+    return {
+      handlers, styles,
+      once: (e: string, h: () => void) => { handlers[e] = h; }, on: (e: string, h: () => void) => { handlers[e] = h; },
+      setStyle: (s: unknown) => { styles.push(s); },
+    };
+  };
+
+  it("switches once when the style errors or never arrives", () => {
+    vi.useFakeTimers();
+    const errored = fake(), silent = fake(), notices: string[] = [];
+    fallBackIfStyleFails(errored, () => notices.push("errored"), 1000);
+    fallBackIfStyleFails(silent, () => notices.push("silent"), 1000);
+    errored.handlers.error();
+    errored.handlers.error();
+    vi.advanceTimersByTime(1001);
+    expect(notices).toEqual(["errored", "silent"]);
+    expect(errored.styles).toEqual([FALLBACK_STYLE]);
+    vi.useRealTimers();
+  });
+
+  it("keeps a style that arrived, whatever fails later", () => {
+    vi.useFakeTimers();
+    const ok = fake();
+    fallBackIfStyleFails(ok, () => { throw new Error("must not fall back"); }, 1000);
+    ok.handlers.styledata();
+    ok.handlers.error();
+    vi.advanceTimersByTime(5000);
+    expect(ok.styles).toEqual([]);
+    vi.useRealTimers();
   });
 });

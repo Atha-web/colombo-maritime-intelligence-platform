@@ -7,6 +7,34 @@ export type MapViewName = "colombo" | "inbound" | "world";
 
 export const COLOMBO: LngLat = [79.8478, 6.9514];
 
+/** Plain sea-blue background with no outside requests, used when the map style cannot be loaded. */
+export const FALLBACK_STYLE = {
+  version: 8 as const, sources: {},
+  layers: [{ id: "plain", type: "background" as const, paint: { "background-color": "#aadaf0" } }],
+};
+
+type StyleTarget = {
+  once: (event: "styledata", handler: () => void) => unknown;
+  on: (event: "error", handler: () => void) => unknown;
+  setStyle: (style: typeof FALLBACK_STYLE, options: { diff: boolean }) => unknown;
+};
+
+/** Switch to the plain style if the real one errors or does not arrive in time. Returns a cleanup function. */
+export function fallBackIfStyleFails(map: StyleTarget, onFallback: () => void, timeoutMs = 10000): () => void {
+  let settled = false;
+  const fall = () => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    map.setStyle(FALLBACK_STYLE, { diff: false });
+    onFallback();
+  };
+  const timer = setTimeout(fall, timeoutMs);
+  map.once("styledata", () => { settled = true; clearTimeout(timer); });
+  map.on("error", fall);  // only matters before the style arrives; later tile errors are ignored
+  return () => clearTimeout(timer);
+}
+
 export const isColomboShip = (v: MapVessel): boolean => v.colombo_bound || Boolean(v.call_status);
 
 /** Ships the "Inbound" view frames: those with a Colombo call, or heading for Colombo. */

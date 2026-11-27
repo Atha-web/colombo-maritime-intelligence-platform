@@ -17,6 +17,7 @@ from typing import Any
 
 from app.config import get_settings
 from app.db import session_scope
+from app.models import DataSource
 from app.services import quota
 from app.services.feed import FeedWriter
 from app.services.ingest import PositionUpdate, StaticUpdate, utcnow
@@ -96,6 +97,14 @@ def _spend(n: int, now: datetime) -> None:
         quota.spend(db, SOURCE, KIND, n, now)
 
 
+def seconds_until_due(interval_s: float, now: datetime) -> float:
+    """Time left in the interval since the last call, so restarts (or a crash loop) do not spend the budget."""
+    with session_scope() as db:
+        row = db.get(DataSource, SOURCE)
+        last = row.last_poll_at if row else None
+    return 0.0 if last is None else min(interval_s, max(0.0, interval_s - (now - last).total_seconds()))
+
+
 def poll_once(writer: FeedWriter, key: str, bbox: tuple[float, float, float, float], max_pages: int,
               now: datetime | None = None, fetch=fetch_page) -> int:
     """One budgeted poll. Returns the number of updates submitted. Every HTTP call is counted, even a failed one."""
@@ -125,6 +134,13 @@ async def run(stop: asyncio.Event, writer: FeedWriter) -> None:
         return
     interval = s.vesselapi_poll_minutes * 60
     log.info("VesselAPI poller: bbox=%s every %d min, budget %d calls/month", bbox, s.vesselapi_poll_minutes, s.vesselapi_monthly_budget)
+    wait = await asyncio.to_thread(seconds_until_due, interval, utcnow())
+    if wait:
+        log.info("VesselAPI polled recently; next poll in %.0f min", wait / 60)
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=wait)
+        except TimeoutError:
+            pass
     while not stop.is_set():
         used = await asyncio.to_thread(calls_used)
         if used + s.vesselapi_max_pages > s.vesselapi_monthly_budget:

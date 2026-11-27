@@ -208,6 +208,7 @@ td .sub { color: var(--muted); font-size: 0.76rem; display: block; margin-top: 1
 .map-filter, .map-note { background: rgba(255, 255, 255, 0.94); border: 1px solid var(--border); border-radius: 10px; padding: 5px 10px; font-size: 0.78rem; box-shadow: var(--shadow-sm); }
 .map-filter { display: flex; gap: 6px; align-items: center; cursor: pointer; }
 .map-note { margin: 0; max-width: 260px; }
+.map-plain { position: absolute; z-index: 5; bottom: 44px; right: 10px; }
 .legend { position: absolute; z-index: 5; bottom: 10px; left: 10px; background: rgba(255, 255, 255, 0.94); border: 1px solid var(--border); border-radius: 10px; padding: 7px 10px; font-size: 0.74rem; display: grid; gap: 3px; box-shadow: var(--shadow-sm); }
 .legend span { display: flex; align-items: center; gap: 6px; }
 .live-pill { position: absolute; z-index: 800; top: 10px; right: 10px; background: rgba(255, 255, 255, 0.94); border: 1px solid var(--border); border-radius: 999px; padding: 4px 11px; font-size: 0.74rem; display: flex; gap: 6px; align-items: center; box-shadow: var(--shadow-sm); }

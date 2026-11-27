@@ -49,3 +49,12 @@ def test_poll_counts_calls_and_feeds_the_writer(db):
     assert db.scalar(select(Vessel).where(Vessel.mmsi == "636000321")).imo == "9074729"
     assert vesselapi.calls_used(T0 + timedelta(days=40)) == 0  # the budget counter resets in a new month
     assert db.get(DataSource, vesselapi.SOURCE) is not None
+
+
+def test_a_restart_waits_out_the_interval_since_the_last_call(db):
+    interval = 310 * 60
+    assert vesselapi.seconds_until_due(interval, T0) == 0  # never polled
+    vesselapi._spend(1, T0)  # counted even if the request then fails
+    assert vesselapi.seconds_until_due(interval, T0 + timedelta(minutes=10)) == 300 * 60
+    assert vesselapi.seconds_until_due(interval, T0 + timedelta(minutes=311)) == 0
+    assert vesselapi.seconds_until_due(interval, T0 - timedelta(days=1)) == interval  # a clock set back never waits longer
