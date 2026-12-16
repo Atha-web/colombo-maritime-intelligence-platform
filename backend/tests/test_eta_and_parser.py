@@ -36,9 +36,21 @@ def test_eta_uses_position_time_not_now_for_aged_positions():
     assert r.eta < fresh.eta  # a 3 h old position has 3 h less to go
 
 
-def test_eta_refuses_very_old_positions():
-    r = predict_eta(7.0, 70.0, 15.0, NOW - timedelta(hours=13), [15.0], NOW)
+def test_eta_refuses_old_positions_near_the_port():
+    r = predict_eta(7.5, 79.0, 15.0, NOW - timedelta(hours=13), [15.0], NOW)   # ~60 nm out: should be heard from
     assert not r.available and "too old" in r.reason
+
+
+def test_eta_carries_across_a_coverage_gap_for_far_ships():
+    seen = NOW - timedelta(days=3)
+    r = predict_eta(-34.8, 19.1, 18.4, seen, [18.4] * 3, NOW)                   # off South Africa, silent for 3 days
+    assert r.available and r.confidence == "low" and r.eta >= NOW
+    assert abs((r.eta - seen).total_seconds() / 3600 - r.distance_nm / 18.4) < 12  # extrapolated from the last position
+
+
+def test_eta_gives_up_when_a_far_ship_should_have_arrived_long_ago():
+    r = predict_eta(5.0, 90.0, 15.0, NOW - timedelta(days=9), [15.0] * 3, NOW)  # 600 nm = ~2 days; silent 9 days
+    assert not r.available and "should have arrived" in r.reason
 
 
 def test_eta_east_of_island_is_longer_than_straight_line():
@@ -115,3 +127,11 @@ def test_parse_class_b_static_report():
            "Message": {"StaticDataReport": {"ReportA": {"Name": "B BOAT"}, "ReportB": {"ShipType": 79, "CallSign": "XYZ"}}}}
     u = parse_message(msg, NOW)
     assert isinstance(u, StaticUpdate) and u.ship_type == 79 and u.name == "B BOAT"
+
+
+def test_stopped_ship_uses_crew_eta_only_when_reachable():
+    ok = predict_eta(-2.09, 105.0, 0.0, NOW, [0.0], NOW, reported_eta=NOW + timedelta(days=7))
+    assert ok.available and ok.method == "crew-eta-speed-check-v1" and ok.confidence == "low"
+    assert ok.eta == NOW + timedelta(days=7) and NOW <= ok.lower <= ok.eta < ok.upper
+    for bad in (None, NOW - timedelta(hours=1), NOW + timedelta(hours=10)):  # missing, past, impossibly soon
+        assert not predict_eta(-2.09, 105.0, 0.0, NOW, [0.0], NOW, reported_eta=bad).available

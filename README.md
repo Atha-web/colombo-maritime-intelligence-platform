@@ -15,8 +15,8 @@ Built from the PRD and starter project in `Reference Files/` (left untouched).
 > * **Official berth and terminal data is not included.** Anchorage, berthing and departure are *inferred from AIS* using
 >   approximate geofences, and berthing/departure predictions use generic average durations until enough Colombo history is
 >   recorded. Both are labelled as such. An authorised SLPA/terminal CSV can be imported (see below).
-> * The **learned ETA model starts untrained** because it needs real completed voyages. Until then the distance/speed
->   baseline is used (see "How the predictions work").
+> * **Arrival times are estimates from distance and speed** (or the crew's reported ETA for a stopped ship), not a
+>   trained model. There are no completed voyages to learn from yet.
 > * Informational only. Not for navigation or dispatch.
 
 ## Run it
@@ -41,7 +41,7 @@ Docker (PostgreSQL + API + worker + web): copy `.env.example` to `.env`, set `PO
 Put `deploy/nginx.conf` (TLS, WebSocket proxying, per-IP limits) in front for a public deployment.
 The Docker files were written to follow the same configuration as the tested local setup but were **not run** in this build.
 
-Tests: `cd backend && pytest` (88 tests) and `cd web && npm test && npm run typecheck`.
+Tests: `cd backend && pytest` and `cd web && npm test && npm run typecheck`.
 
 ## What it does
 
@@ -54,7 +54,7 @@ Tests: `cd backend && pytest` (88 tests) and `cd web && npm test && npm run type
 | Predicted **arrival**, **berthing** and **departure** with uncertainty ranges | vessel page, tables |
 | Port-call timeline and event log with provenance | vessel page |
 | Prediction accuracy back-test and data-source health | `/status` |
-| Authorised schedule import with rejected-row report | `python -m app.services.schedule file.csv` |
+| JCT (SLPA), CICT and SAGT berthing sheet import (drop the exported files in `backend/data/slpa/`) | `/schedule`, `/berths` |
 
 Every value carries a label: `AIS REPORTED`, `INFERRED FROM AIS`, `PLATFORM ESTIMATE` or `OFFICIAL PORT DATA`.
 
@@ -67,17 +67,11 @@ Stages are inferred from the latest AIS position, approximate Colombo geofences 
 * **Arrival ETA, baseline** (`app/eta.py`): route-aware distance (sails around the south of Sri Lanka for eastern traffic) ÷ a blend of
   current and recent median speed, plus a slower final approach. Gives a range that widens with distance and speed variability, and a
   confidence rating. Computed from the position's observation time, never from "now", and refused for very old positions.
-* **Arrival ETA, learned model** (`app/ml/`): gradient boosting learns how real Colombo arrivals differ from the baseline (log-ratio),
-  with 10%/90% quantile models for an 80% interval. Features: route distance, speed and its variability, heading relative to the port,
-  vessel type and size. It trains on completed calls collected by this platform, evaluated on **held-out voyages** (split by call, so no
-  leakage). It is deployed only if it cuts held-out error by at least 5% and its interval coverage is sensible; otherwise the baseline
-  keeps serving. It retrains daily in the worker (`ML_RETRAIN_HOURS`) once `ML_MIN_CALLS` (default 30) calls exist, or manually with
-  `python -m app.ml.train`. Status and held-out metrics are on `/status` and `GET /api/v1/model`.
+* **Stopped ships**: the crew-reported ETA is used only if the ship could still reach Colombo by then (low confidence).
 * **Berthing time**: arrival + expected waiting time. **Departure time**: berthing + expected stay.
 * The wait/stay durations start as **generic priors by vessel type, not measured at Colombo**. After 5 completed calls per type they are
   replaced automatically by the observed median (`app/services/durations.py`). The UI says which is in use.
 * Every material prediction is stored (`predictions` table) and later compared with the inferred actual time (`/status`).
-* Berthing and departure use observed medians rather than a learned model, because they need terminal event history we do not have.
 * Not used: weather (free marine-weather APIs such as Open-Meteo are restricted to non-commercial use), congestion, berth assignment.
 
 ## Architecture
@@ -100,13 +94,15 @@ adding a paid catalogue or port-call API means writing one more adapter that emi
   (seconds 0–59) was parsed as a Unix epoch, giving 1970 dates; the ETA was added to "now" instead of the position time.
 * Added the full port-call lifecycle, berth/departure predictions, prediction snapshots and back-test, per-IP rate limiting,
   security headers, batched writes, retention pruning, input validation, accessibility work, CI, and tests.
-* The paid MarineTraffic/VesselFinder adapters in the starter were **not carried over**: they could not be tested without
-  paid accounts. Add them behind the adapter interface when you hold contracts.
+* The "ML arrival (experimental)" column needs a model file (`backend/data/models/arrival_ml.joblib`, not in Git). Train it with `python -m app.ml.train <folder> --test-from YYYY-MM-DD --source "..."`; the CSV layout is described in `app/ml/train.py`. Without the file the column says "No ML model installed" (docker-compose does not mount one). It never changes berthing or departure estimates.
+* VesselAPI is an opt-in, budgeted second AIS source (`VESSELAPI_*` in `.env.example`). Ask VesselAPI before showing its data publicly.
+* The starter's paid adapters were not carried over. MarineTraffic, Kpler and VesselFinder connectors were rebuilt as opt-in,
+  budgeted pollers (see `.env.example`). They have only been tested against recorded sample responses, not paid accounts.
 
 ## Before a public launch (checklist)
 
 * Confirm licence terms for display, caching and redistribution of every feed you enable. A working API key is not a licence.
-* Replace the community OpenStreetMap tile server (`NEXT_PUBLIC_TILE_URL`) if you expect real traffic.
+* The map uses MapLibre GL with the free OpenFreeMap style (no API key, no SLA). Set `NEXT_PUBLIC_MAP_STYLE_URL` to use another MapLibre style.
 * Replace the approximate geofences in `backend/app/geo.py` with surveyed or SLPA-supplied geometry.
 * Use PostgreSQL, a strong password, HTTPS, restricted `CORS_ORIGINS`, and the nginx rate limits. Back up the database.
 * Obtain authorised SLPA/terminal data to turn inferred berth/departure times into official ones.

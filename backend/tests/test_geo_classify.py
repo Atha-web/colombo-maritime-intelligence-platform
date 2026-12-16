@@ -23,7 +23,12 @@ def test_point_in_polygon():
 
 
 @pytest.mark.parametrize("lat,lon,zone", [
-    (6.95, 79.845, "harbour"), (6.95, 79.78, "anchorage"), (7.20, 79.90, "approach"), (5.0, 85.0, "outside")])
+    (6.95, 79.845, "harbour"), (6.95, 79.78, "anchorage"),
+    (6.950, 79.830, "harbour"), (6.960, 79.829, "harbour"), (6.950, 79.823, "harbour"),  # South Harbour
+    (6.950, 79.815, "anchorage"),  # just outside its breakwater
+    (6.990, 79.828, "anchorage"),  # north-west of the port
+    (6.9712, 79.840, "approach"),  # open water north of the breakwater
+    (7.20, 79.90, "approach"), (5.0, 85.0, "outside")])
 def test_zone_of(lat, lon, zone):
     assert zone_of(lat, lon) == zone
 
@@ -80,3 +85,17 @@ def test_colombo_destination_detection(text, bound):
     assert (basis is not None) is bound
     if bound:
         assert "unverified" in basis
+
+
+import pytest  # noqa: E402
+
+from app.classify import parse_srilanka_destination  # noqa: E402
+
+
+@pytest.mark.parametrize("text,port", [
+    ("NLRTM>LKCMB", "Colombo"), ("LK CMB", "Colombo"), ("LKGAL", "Galle"), ("GALLE FOR ORDERS", "Galle"),
+    ("SINGAPORE>HAMBANTOTA", "Hambantota"), ("LKHBA", "Hambantota"), ("SRI LANKA", "Sri Lanka"),
+    ("LKCMB > GHTEM", None), ("ALKMAAR", None), ("COLUMBIA RIVER", None), ("GALLEON", None), (None, None),
+])
+def test_parse_srilanka_destination(text, port):
+    assert parse_srilanka_destination(text) == port

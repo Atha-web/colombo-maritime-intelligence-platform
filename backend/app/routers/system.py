@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections import defaultdict
 
@@ -13,6 +14,7 @@ from sqlalchemy.orm import Session
 from app import __version__
 from app.config import get_settings
 from app.db import get_db
+from app.deps import TTLCache
 from app.geo import APPROACH_RADIUS_NM, PORT_NAME, PORT_REF, PORT_UNLOCODE
 from app.middleware import client_ip
 from app.models import DataSource
@@ -58,24 +60,6 @@ def meta() -> dict:
     }
 
 
-@router.get("/api/v1/model", tags=["system"], summary="Status of the learned ETA model")
-def model_status(db: Session = Depends(get_db)) -> dict:
-    from sqlalchemy import func
-
-    from app.ml.serve import model_info
-    from app.models import PortCall
-
-    s = get_settings()
-    done = db.scalar(select(func.count(PortCall.id)).where(PortCall.arrival_actual.is_not(None),
-                                                          PortCall.status.in_(("anchorage", "berthed", "departing", "departed")))) or 0
-    info = model_info()
-    if info:
-        return {"deployed": True, "method": f"gbm-eta-{info['version']}", **info, "completed_calls": done}
-    return {"deployed": False, "method": "route-aware-distance-speed-v1", "completed_calls": done, "required_calls": s.ml_min_calls,
-            "reason": f"Using the physical baseline. A learned model is trained automatically once {s.ml_min_calls} completed "
-                      f"Colombo calls are recorded ({done} so far) and only deployed if it beats the baseline on held-out voyages."}
-
-
 @router.get("/api/v1/sources", tags=["system"], summary="High-level data-source health")
 def sources(db: Session = Depends(get_db)) -> dict:
     now = utcnow()
@@ -83,6 +67,7 @@ def sources(db: Session = Depends(get_db)) -> dict:
     return {"generated_at": now, "sources": [{
         "name": r.name, "kind": r.kind, "status": r.status, "last_success_at": r.last_success_at,
         "last_record_at": r.last_record_at, "records_received": r.records_received, "records_rejected": r.records_rejected,
+        "reject_reasons": json.loads(r.reject_reasons or "{}"),
         "recent_error": bool(r.last_error_at and (now - r.last_error_at).total_seconds() < 3600),  # details stay in server logs
     } for r in rows]}
 
@@ -90,7 +75,17 @@ def sources(db: Session = Depends(get_db)) -> dict:
 # ---------------------------------------------------------------- WebSocket
 _ws_by_ip: dict[str, int] = defaultdict(int)
 MAX_WS_PER_IP = 8
-PUSH_INTERVAL_S = 5
+PUSH_INTERVAL_S = 30  # each update is ~100 KB compressed per viewer; this sets most of the hosting traffic
+ws_cache = TTLCache(ttl_s=PUSH_INTERVAL_S - 0.5)
+
+
+def _encoded_snapshot() -> str:
+    return json.dumps({"type": "vessel_positions", **jsonable_encoder(map_cache.get(build_map_snapshot))})
+
+
+async def _until_disconnect(ws: WebSocket) -> None:
+    while (await ws.receive())["type"] != "websocket.disconnect":
+        pass  # viewers have nothing to say; anything they send is ignored
 
 
 @router.websocket("/ws/v1/vessels")
@@ -104,9 +99,12 @@ async def vessel_stream(ws: WebSocket) -> None:
     _ws_by_ip[ip] += 1
     try:
         while True:
-            snapshot = await asyncio.to_thread(map_cache.get, build_map_snapshot)
-            await ws.send_json({"type": "vessel_positions", **jsonable_encoder(snapshot)})
-            await asyncio.sleep(PUSH_INTERVAL_S)
+            await ws.send_text(await asyncio.to_thread(ws_cache.get, _encoded_snapshot))  # encoded once per refresh, not per viewer
+            try:  # wait for the next push, but leave at once if the viewer does: it frees their per-address slot
+                await asyncio.wait_for(_until_disconnect(ws), timeout=PUSH_INTERVAL_S)
+                break
+            except TimeoutError:
+                pass
     except (WebSocketDisconnect, RuntimeError):
         pass
     except Exception:  # noqa: BLE001

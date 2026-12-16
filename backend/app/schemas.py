@@ -37,6 +37,7 @@ class VesselBrief(BaseModel):
     category_label: str
     destination: str | None
     colombo_bound: bool
+    lk_port: str | None = None
 
 
 class Estimate(BaseModel):
@@ -69,6 +70,9 @@ class EventOut(BaseModel):
 
 
 class PortCallOut(BaseModel):
+    eta_ml: Estimate | None = None  # experimental
+    eta_ml_note: str | None = None  # why eta_ml is empty
+    berth_overdue: bool = False  # past its scheduled berthing with nothing newer to estimate from
     id: int
     status: str
     status_label: str
@@ -124,6 +128,7 @@ class SearchResponse(BaseModel):
     note: str | None = None
     count: int
     results: list[VesselSummary]
+    scheduled: list[dict] = []  # name matches on a berthing schedule with no tracked ship yet; not counted above
 
 
 class MapVessel(BaseModel):
@@ -140,6 +145,7 @@ class MapVessel(BaseModel):
     observed_at: datetime
     stale: bool
     colombo_bound: bool
+    lk_port: str | None = None
     call_status: str | None
 
 

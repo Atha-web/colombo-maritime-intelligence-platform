@@ -1,86 +1,103 @@
-"""The learned ETA model: trains only on enough real history, deploys only if it beats the baseline.
-
-Voyages here are generated inside the test purely to exercise the training pipeline; nothing is stored in the app.
-"""
-import random
 from datetime import timedelta
 
+import numpy as np
 import pytest
+from sqlalchemy import select
 
-pytest.importorskip("sklearn")
+from app.config import get_settings
+from app.geo import PORT_REF, destination_point
+from app.ml import arrival, train
+from app.models import PortCall, Vessel
+from app.services import lifecycle
+from app.services.presenters import port_call_out
 
-from app.eta import predict_eta  # noqa: E402
-from app.ml import serve, train  # noqa: E402
-from app.models import PortCall, Position, Vessel  # noqa: E402
-
-from .conftest import T0  # noqa: E402
-
-
-def add_voyage(db, i, rng, slowdown: float):
-    """A cargo ship approaching along 6.95N. `slowdown` is the speed fraction kept in the last 80 nm."""
-    v0 = rng.uniform(12.5, 16.0)
-    dist = rng.uniform(250, 420)
-    vessel = Vessel(mmsi=f"6360{i:05d}", name=f"V{i}", name_norm=f"V{i}", category="cargo", is_commercial=True,
-                    length_m=200.0, draught_m=10.0, created_at=T0, updated_at=T0)
-    db.add(vessel)
-    db.flush()
-    t = T0 + timedelta(hours=i * 90)
-    while dist > 0:
-        v = v0 * (slowdown if dist < 80 else 1.0) * rng.uniform(0.97, 1.03)
-        db.add(Position(vessel_id=vessel.id, lat=6.95, lon=79.72 - dist / 59.5, sog=v, cog=90.0, observed_at=t,
-                        received_at=t, source="t"))
-        dist -= v * 0.25
-        t += timedelta(minutes=15)
-    db.add(PortCall(vessel_id=vessel.id, status="departed", opened_at=T0, updated_at=T0, arrival_actual=t))
+from .conftest import T0, make_vessel, move
 
 
-def seed(db, n, slowdown, seed_=1):
-    rng = random.Random(seed_)
-    for i in range(n):
-        add_voyage(db, i, rng, slowdown)
-    db.commit()
+def track(mmsi: int, start: float, speed: float, hours_under_way: float, stop_hours: float = 2.0) -> list[list[float]]:
+    """A ship sailing north at a steady speed, then stopped; one row per 10 minutes."""
+    rows = []
+    steps = int(hours_under_way * 6)
+    for i in range(steps + int(stop_hours * 6) + 1):
+        lat = 10.0 + min(i, steps) * speed / 6 / 60
+        rows.append([mmsi, start + i * 600, lat, 80.0, speed if i < steps else 0.1, 0.0, 0.0, 200.0])
+    return rows
 
 
-def test_not_enough_history_is_not_trained(db, tmp_path):
-    seed(db, 5, 0.7)
-    res = train.train(db, model_dir=str(tmp_path), min_calls=30)
-    assert not res.deployed and "Not enough history" in res.reason and res.calls == 5
-    assert not list(tmp_path.iterdir())
+def test_a_stop_after_sailing_is_one_voyage_with_the_right_time_left():
+    rows = np.array(track(1, 0.0, 12.0, 5.0))
+    [(leg, stop)] = list(train.voyages(rows))
+    assert stop[1] == 5 * 3600 and len(leg) == 30
+    first_features, _, actual_h, dist = next(train.samples(leg, stop))
+    assert actual_h == pytest.approx(5.0) and dist == pytest.approx(60 * 1.05, rel=0.01)
+    assert len(first_features) == len(arrival.FEATURES)
 
 
-def test_model_deploys_when_it_beats_the_baseline(db, tmp_path, monkeypatch):
-    seed(db, 48, 0.65)  # ships slow down near port, which the speed-only baseline cannot know
-    res = train.train(db, model_dir=str(tmp_path), min_calls=30)
-    assert res.deployed, res.reason
-    assert res.metrics["mae_model_h"] < res.metrics["mae_baseline_h"] * 0.95
-    assert 0.65 <= res.metrics["interval_coverage"] <= 0.95
-    assert (tmp_path / "current.json").exists() and list(tmp_path.glob("eta-*.joblib"))
-
-    # Serving: the model moves a baseline ETA later, in the direction the data say is right.
-    monkeypatch.setattr(serve.get_settings(), "model_dir", str(tmp_path))
-    serve.reset_cache()
-    vessel = Vessel(mmsi="636099999", name="LIVE", name_norm="LIVE", category="cargo", is_commercial=True,
-                    length_m=200.0, draught_m=10.0, lat=6.95, lon=79.72 - 300 / 59.5, sog=14.0, cog=90.0,
-                    position_at=T0, created_at=T0, updated_at=T0)
-    base = predict_eta(vessel.lat, vessel.lon, 14.0, T0, [14.0] * 10, now=T0)
-    refined = serve.apply_model(base, vessel, [14.0] * 10)
-    assert refined.method.startswith("gbm-eta-") and refined.eta > base.eta
-    assert refined.lower <= refined.eta <= refined.upper
-    serve.reset_cache()
+def test_a_silent_gap_or_a_short_stop_is_not_an_arrival():
+    rows = np.array(track(1, 0.0, 12.0, 5.0, stop_hours=0.5))
+    assert list(train.voyages(rows)) == []
+    gap = np.array(track(1, 0.0, 12.0, 5.0))
+    gap[15:, 1] += 4 * 3600  # four silent hours in the middle: the voyage restarts after them
+    [(leg, _)] = list(train.voyages(gap))
+    assert len(leg) == 15
 
 
-def test_model_is_rejected_when_baseline_is_already_good(db, tmp_path):
-    seed(db, 48, 1.0, seed_=7)  # constant speed: nothing for the model to learn
-    res = train.train(db, model_dir=str(tmp_path), min_calls=30)
-    assert not res.deployed
-    assert "not clearly better" in res.reason or "poorly calibrated" in res.reason
-    assert not (tmp_path / "current.json").exists()
+def test_voyages_are_split_between_train_and_test_by_arrival():
+    rows = np.array(track(1, 0.0, 12.0, 5.0) + track(2, 10 * 86400, 12.0, 5.0))
+    data = train.build(rows, test_from=5 * 86400)
+    assert (data["train"]["voyages"], data["test"]["voyages"]) == (1, 1)
 
 
-def test_apply_model_without_a_deployed_model_returns_the_baseline(tmp_path, monkeypatch):
-    monkeypatch.setattr(serve.get_settings(), "model_dir", str(tmp_path))
-    serve.reset_cache()
-    vessel = Vessel(mmsi="636099998", name="X", name_norm="X", category="cargo", lat=7.0, lon=75.0, sog=14.0,
-                    position_at=T0, created_at=T0, updated_at=T0)
-    base = predict_eta(7.0, 75.0, 14.0, T0, [14.0] * 5, now=T0)
-    assert serve.apply_model(base, vessel, [14.0] * 5) is base
+@pytest.fixture
+def model_file(tmp_path, monkeypatch):
+    """A tiny model trained on ships that all take longer than the formula says."""
+    import joblib
+
+    rows = []
+    for i in range(40):
+        speed = 8.0 + i % 8
+        rows += track(i, i * 86400.0, speed, 4.0 + i % 5)
+    model = train.fit(train.build(np.array(rows), test_from=30 * 86400), min_samples_leaf=5, max_iter=30)
+    path = tmp_path / "model.joblib"
+    joblib.dump(model, path)
+    monkeypatch.setattr(get_settings(), "ml_model_path", str(path))
+    return model
+
+
+def ship(**over) -> Vessel:
+    lat, lon = destination_point(*PORT_REF, 270, 30)
+    values = {"category": "cargo", "lat": lat, "lon": lon, "sog": 12.0, "cog": 90.0, "length_m": 200.0, "position_at": T0}
+    return Vessel(**(values | over))
+
+
+def test_predicts_only_for_situations_like_the_training_data(model_file):
+    result = arrival.predict(ship(), [12.0] * 6, T0)
+    assert result.note is None and T0 < result.lower <= result.eta <= result.upper
+    far_lat, far_lon = destination_point(*PORT_REF, 270, 2000)
+    for vessel, words in ((ship(position_at=T0 - timedelta(hours=2)), "old"), (ship(sog=0.1), "not under way"),
+                          (ship(lat=far_lat, lon=far_lon), "range"), (ship(category="passenger"), "cargo")):
+        refused = arrival.predict(vessel, [], T0)
+        assert refused.eta is None and words in refused.note
+
+
+def test_without_a_model_the_call_says_so_and_formula_results_are_unchanged(db, ingestor, tmp_path, monkeypatch):
+    monkeypatch.setattr(get_settings(), "ml_model_path", str(tmp_path / "missing.joblib"))
+    make_vessel(db, ingestor)
+    move(db, ingestor, "636000001", 6.9, 78.9, T0, sog=12.0)
+    lifecycle.run_cycle(db, now=T0)
+    call = db.scalar(select(PortCall))
+    out = port_call_out(call, T0)
+    assert out.eta is not None and out.eta_ml is None and out.eta_ml_note == "No ML model installed"
+
+
+def test_the_ml_estimate_is_stored_beside_the_formula_and_never_moves_berthing(db, ingestor, model_file, monkeypatch):
+    make_vessel(db, ingestor)
+    move(db, ingestor, "636000001", 6.95, 79.35, T0, sog=12.0)
+    lifecycle.run_cycle(db, now=T0)
+    call = db.scalar(select(PortCall))
+    out = port_call_out(call, T0)
+    assert out.eta_ml.label == "EXPERIMENTAL ML ESTIMATE" and out.eta is not None
+    berth_with_ml = call.berth_time_predicted
+    monkeypatch.setattr(get_settings(), "ml_model_path", "missing.joblib")
+    lifecycle.run_cycle(db, now=T0)
+    assert call.berth_time_predicted == berth_with_ml and call.ml_eta_predicted is None

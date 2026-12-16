@@ -5,6 +5,7 @@ same limits at the reverse proxy (see deploy/nginx.conf) because counters are no
 """
 from __future__ import annotations
 
+import logging
 import time
 from collections import defaultdict, deque
 
@@ -15,11 +16,19 @@ from starlette.responses import JSONResponse, Response
 from app.config import get_settings
 
 
+log = logging.getLogger(__name__)
+_warned_proxy = False
+
+
 def client_ip(request: Request) -> str:
+    global _warned_proxy
+    fwd = request.headers.get("x-forwarded-for")
     if get_settings().trust_proxy_headers:
-        fwd = request.headers.get("x-forwarded-for")
         if fwd:
-            return fwd.split(",")[0].strip()
+            return fwd.split(",")[-1].strip()  # the entry our proxy added; earlier ones come from the visitor
+    elif fwd and not _warned_proxy:
+        _warned_proxy = True
+        log.warning("X-Forwarded-For seen but TRUST_PROXY_HEADERS is off: all visitors share the proxy's rate limit")
     return request.client.host if request.client else "unknown"
 
 

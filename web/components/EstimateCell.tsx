@@ -15,6 +15,11 @@ export function EstimateCell({ est, confidence }: { est: Estimate | null; confid
   );
 }
 
+/** Predicted berthing, or why there is none. */
+export function BerthCell({ call }: { call: { berth: Estimate | null; berth_overdue: boolean } }) {
+  return call.berth_overdue ? <span className="muted small">Overdue, awaiting confirmation</span> : <EstimateCell est={call.berth} />;
+}
+
 export function ActualCell({ at, label = "INFERRED" }: { at: string | null; label?: string }) {
   if (!at) return <span className="muted">—</span>;
   return (

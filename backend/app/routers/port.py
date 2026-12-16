@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.config import get_settings
 from app.db import SessionLocal, get_db
-from app.deps import (MAP_MAX_AGE, TTLCache, active_call_status, map_vessel_filter, public_call_filter,
+from app.deps import (TTLCache, active_call_status, map_recency_filter, map_vessel_filter,
                       public_vessel_filter)
 from app.geo import APPROACH_RADIUS_NM, GEOFENCES, PORT_NAME, PORT_REF, PORT_UNLOCODE
 from app.models import PortCall, Prediction, Vessel
@@ -27,7 +27,7 @@ FAR_FUTURE = datetime(9999, 1, 1, tzinfo=timezone.utc)
 
 def _load_calls(db: Session, *conds, limit: int = 200) -> list[PortCall]:
     stmt = (select(PortCall).join(Vessel, Vessel.id == PortCall.vessel_id).options(joinedload(PortCall.vessel))
-            .where(*public_vessel_filter(), *public_call_filter(), *conds))
+            .where(*public_vessel_filter(), *conds))
     return list(db.scalars(stmt.limit(limit)).unique().all())
 
 
@@ -44,12 +44,12 @@ def build_map_snapshot() -> dict:
     now = utcnow()
     with SessionLocal() as db:
         rows = db.scalars(select(Vessel).where(*map_vessel_filter(), Vessel.position_at.is_not(None),
-                                               Vessel.position_at >= now - MAP_MAX_AGE)
-                          .order_by(Vessel.position_at.desc()).limit(2000)).all()
+                                               map_recency_filter(now))
+                          .order_by(Vessel.colombo_bound.desc(), Vessel.lk_port.is_not(None).desc(), Vessel.position_at.desc()).limit(2000)).all()
         calls = active_call_status(db, [v.id for v in rows])
         vessels = [MapVessel(imo=v.imo, mmsi=v.mmsi, name=v.name, category=v.category, lat=v.lat, lon=v.lon, sog=v.sog,
                              cog=v.cog, heading=v.heading, destination=v.destination, observed_at=v.position_at,
-                             stale=is_stale(v.position_at, now), colombo_bound=v.colombo_bound,
+                             stale=is_stale(v.position_at, now), colombo_bound=v.colombo_bound, lk_port=v.lk_port,
                              call_status=calls.get(v.id)) for v in rows]
     return MapResponse(generated_at=now, count=len(vessels), vessels=vessels).model_dump(mode="json")
 
@@ -67,13 +67,13 @@ def summary(db: Session = Depends(get_db)) -> Summary:
     now = utcnow()
     s = get_settings()
     base = (select(func.count(PortCall.id)).join(Vessel, Vessel.id == PortCall.vessel_id)
-            .where(*public_vessel_filter(), *public_call_filter()))
+            .where(*public_vessel_filter()))
 
     def count(*conds) -> int:
         return db.scalar(base.where(*conds)) or 0
 
     latest = db.scalar(select(func.max(Vessel.position_at)).where(*public_vessel_filter()))
-    tracked = db.scalar(select(func.count(Vessel.id)).where(*map_vessel_filter(), Vessel.position_at >= now - MAP_MAX_AGE)) or 0
+    tracked = db.scalar(select(func.count(Vessel.id)).where(*map_vessel_filter(), map_recency_filter(now))) or 0
     return Summary(
         port=PORT_NAME, unlocode=PORT_UNLOCODE, generated_at=now,
         expected_arrivals=count(PortCall.status.in_(("expected", "approaching"))),
@@ -82,8 +82,8 @@ def summary(db: Session = Depends(get_db)) -> Summary:
         departing_next_24h=count(PortCall.status == "berthed", PortCall.departure_predicted <= now + timedelta(hours=24)),
         departed_24h=count(PortCall.status == "departed", PortCall.closed_at >= now - timedelta(hours=24)),
         tracked_vessels=tracked, latest_position_at=latest, feed_mode=s.feed_mode,
-        window_note="Counts come from the platform's current port-call records; vessels are tracked only inside the "
-                    "configured feed area and last-6-hours map window.")
+        window_note="Counts come from the platform's current port-call records; the map shows "
+                    "vessels reported by the live AIS feed in the last 6 hours, worldwide (up to 2,000), plus Colombo-bound ships last seen up to 10 days ago.")
 
 
 @router.get("/arrivals", response_model=CallsResponse, summary="Inbound vessels (expected and approaching)")
@@ -151,7 +151,7 @@ def accuracy(db: Session = Depends(get_db)) -> dict:
         rows = db.execute(select(Prediction.generated_at, Prediction.predicted_for, col, PortCall.id)
                           .join(PortCall, PortCall.id == Prediction.port_call_id)
                           .join(Vessel, Vessel.id == PortCall.vessel_id)
-                          .where(Prediction.kind == kind, col.is_not(None), *public_vessel_filter(), *public_call_filter())).all()
+                          .where(Prediction.kind == kind, col.is_not(None), *public_vessel_filter())).all()
         buckets: dict[str, list[float]] = defaultdict(list)
         for gen, pred, actual, cid in rows:
             horizon = (actual - gen).total_seconds() / 3600

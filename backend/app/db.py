@@ -6,7 +6,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, create_engine, event
+from sqlalchemy import DateTime, Text, create_engine, event
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.types import TypeDecorator
@@ -74,7 +74,8 @@ def init_db(bind: Engine | None = None) -> None:
 
 
 def _add_missing_columns(eng: Engine) -> None:
-    """Minimal forward-only migration: create_all never alters existing tables, so add new nullable columns."""
+    """Minimal forward-only migration: create_all never alters existing tables, so add new nullable columns and widen
+    columns that became Text (PostgreSQL only; SQLite ignores string lengths)."""
     from sqlalchemy import inspect, text
 
     insp = inspect(eng)
@@ -82,7 +83,11 @@ def _add_missing_columns(eng: Engine) -> None:
         for table in Base.metadata.sorted_tables:
             if not insp.has_table(table.name):
                 continue
-            have = {c["name"] for c in insp.get_columns(table.name)}
+            existing = {c["name"]: c["type"] for c in insp.get_columns(table.name)}
+            have = set(existing)
+            for col in table.columns:
+                if eng.dialect.name == "postgresql" and isinstance(col.type, Text) and getattr(existing.get(col.name), "length", None):
+                    conn.execute(text(f'ALTER TABLE {table.name} ALTER COLUMN "{col.name}" TYPE TEXT'))
             for col in table.columns:
                 if col.name not in have and col.nullable and not col.primary_key:
                     ddl = col.type.compile(dialect=eng.dialect)

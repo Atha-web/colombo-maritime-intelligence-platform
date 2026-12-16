@@ -13,7 +13,7 @@ from app import __version__
 from app.config import get_settings
 from app.db import init_db
 from app.middleware import RateLimitMiddleware, SecurityHeadersMiddleware
-from app.routers import port, system, vessels
+from app.routers import insights, port, system, vessels
 from app.worker import configure_logging, run_runtime
 
 log = logging.getLogger("api")
@@ -56,6 +56,7 @@ def create_app() -> FastAPI:
     app.include_router(system.router)
     app.include_router(vessels.router)
     app.include_router(port.router)
+    app.include_router(insights.router)
 
     @app.exception_handler(Exception)
     async def unhandled(request: Request, exc: Exception):  # noqa: ARG001

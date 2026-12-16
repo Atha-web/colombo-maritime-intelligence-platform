@@ -127,10 +127,21 @@ def test_stale_colombo_destination_does_not_reopen_a_finished_call(db, ingestor)
     assert db.scalars(select(PortCall)).all().__len__() == 1
 
 
-def test_contact_loss_cancels_stale_expected_call(db, ingestor):
+def test_contact_loss_cancels_stale_expected_call_near_the_port(db, ingestor):
     make_vessel(db, ingestor)
-    step(db, ingestor, 0, FAR, 14)
+    step(db, ingestor, 0, (8.5, 79.6), 14)                  # ~100 nm out: silence is suspicious
     lifecycle.run_cycle(db, now=T0 + timedelta(hours=80))
+    db.commit()
+    assert call(db).status == "cancelled"
+
+
+def test_far_ship_in_a_coverage_gap_is_not_cancelled_until_ten_days(db, ingestor):
+    make_vessel(db, ingestor)
+    step(db, ingestor, 0, FAR, 14)                          # ~600 nm out
+    lifecycle.run_cycle(db, now=T0 + timedelta(hours=80))
+    db.commit()
+    assert call(db).status == "expected"
+    lifecycle.run_cycle(db, now=T0 + timedelta(days=11))
     db.commit()
     assert call(db).status == "cancelled"
 
@@ -151,3 +162,32 @@ def test_observed_durations_replace_priors_after_enough_calls(db, ingestor):
     assert wait.observed and round(wait.hours) == 4
     assert stay.observed and round(stay.hours) == 16
     assert "observed" in wait.basis
+
+
+def test_departed_scheduled_ship_is_not_reopened_after_the_guard(db, ingestor):
+    from app.models import Vessel
+    make_vessel(db, ingestor)
+    step(db, ingestor, 0, ANCHOR, 0.2, nav=1)
+    step(db, ingestor, 60, BERTH, 0.0, nav=5)
+    v = db.scalar(select(Vessel))
+    v.colombo_bound, v.colombo_bound_basis = True, "Port schedule: SLPA Berthing Programme"
+    db.commit()
+    step(db, ingestor, 600, (6.95, 79.70), 8)
+    step(db, ingestor, 660, OUT, 14)
+    assert call(db).status == "departed" and db.scalar(select(Vessel)).colombo_bound is False
+    step(db, ingestor, 660 + 80 * 60, (6.95, 79.1), 14)   # well past the 72 h reopen guard
+    assert len(db.scalars(select(PortCall)).all()) == 1
+
+
+def test_prune_drops_old_positions_and_silent_vessels_but_keeps_ships_with_calls(db, ingestor):
+    from app.models import Position, Vessel
+    for mmsi in ("636000001", "636000002", "636000003"):
+        make_vessel(db, ingestor, mmsi=mmsi, name=f"SHIP {mmsi[-1]}")
+        move(db, ingestor, mmsi, 6.95, 79.78, T0, sog=0.2, nav=1)
+    lifecycle.run_cycle(db, now=T0)                       # all three get a call...
+    db.query(PortCall).filter(PortCall.vessel_id != db.scalar(select(Vessel.id).where(Vessel.mmsi == "636000001"))).delete()
+    db.commit()                                           # ...but only ship 1 keeps it
+    removed = lifecycle.prune(db, now=T0 + timedelta(days=60))
+    db.commit()
+    assert [v.mmsi for v in db.scalars(select(Vessel))] == ["636000001"]
+    assert removed >= 4 and db.scalar(select(Position)) is None

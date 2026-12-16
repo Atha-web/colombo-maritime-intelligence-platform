@@ -46,20 +46,23 @@ export function SearchBox({ autoFocus = false }: { autoFocus?: boolean }) {
     return () => document.removeEventListener("mousedown", onDown);
   }, []);
 
+  // Tracked ships come first, then ships known only from a berthing schedule; keyboard navigation covers both.
+  const total = res ? res.count + res.scheduled.length : 0;
   const go = (idx: number) => {
     const v = res?.results[idx];
     if (v) { setOpen(false); router.push(`/vessel/${v.imo ?? v.mmsi}`); }
+    else if (idx < total) { setOpen(false); router.push("/schedule"); }
   };
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (res && res.count > 0) go(active >= 0 ? active : 0);
+    if (total > 0) go(active >= 0 ? active : 0);
   };
 
   const onKey = (e: React.KeyboardEvent) => {
-    if (!res || res.count === 0) return;
-    if (e.key === "ArrowDown") { e.preventDefault(); setOpen(true); setActive((a) => (a + 1) % res.count); }
-    else if (e.key === "ArrowUp") { e.preventDefault(); setActive((a) => (a <= 0 ? res.count - 1 : a - 1)); }
+    if (total === 0) return;
+    if (e.key === "ArrowDown") { e.preventDefault(); setOpen(true); setActive((a) => (a + 1) % total); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); setActive((a) => (a <= 0 ? total - 1 : a - 1)); }
     else if (e.key === "Escape") setOpen(false);
   };
 
@@ -73,15 +76,15 @@ export function SearchBox({ autoFocus = false }: { autoFocus?: boolean }) {
           aria-controls={listId} aria-autocomplete="list" aria-activedescendant={active >= 0 ? `${listId}-${active}` : undefined}
           onChange={(e) => setQ(e.target.value)} onFocus={() => res && setOpen(true)} onKeyDown={onKey}
         />
-        <button type="submit" disabled={!res || res.count === 0}>Track</button>
+        <button type="submit" disabled={total === 0}>Track</button>
       </form>
       <p className="sr-only" role="status" aria-live="polite">
-        {busy ? "Searching" : res ? `${res.count} result${res.count === 1 ? "" : "s"}` : ""}
+        {busy ? "Searching" : res ? `${total} result${total === 1 ? "" : "s"}` : ""}
       </p>
       {open && (res || error) && (
         <ul className="suggest" id={listId} role="listbox" aria-label="Search results">
           {error && <li className="note" role="option" aria-selected="false">{error}</li>}
-          {res && res.count === 0 && <li className="note" role="option" aria-selected="false">{res.note ?? "No matches."}</li>}
+          {res && total === 0 && <li className="note" role="option" aria-selected="false">{res.note ?? "No matches."}</li>}
           {res?.results.map((v, i) => (
             <li key={v.mmsi} id={`${listId}-${i}`} role="option" aria-selected={i === active}
                 onMouseEnter={() => setActive(i)} onClick={() => go(i)}>
@@ -89,10 +92,23 @@ export function SearchBox({ autoFocus = false }: { autoFocus?: boolean }) {
               <div className="muted small">
                 {v.category_label} · {v.imo ? `IMO ${v.imo} · ` : ""}MMSI {v.mmsi}
                 {v.position ? ` · seen ${fmtAge(v.position.age_minutes)}${v.position.stale ? " (stale)" : ""}` : " · no position yet"}
-                {" · "}<StatusBadge status={v.call_status} label={v.call_status ?? (v.colombo_bound ? "Colombo-bound" : "Not calling Colombo")} />
+                {" · "}<StatusBadge status={v.call_status} label={v.call_status ?? (v.colombo_bound ? "Colombo-bound" : v.lk_port ? `Bound for ${v.lk_port}` : "Not calling Colombo")} />
               </div>
             </li>
           ))}
+          {res?.scheduled.map((s, j) => {
+            const i = res.count + j;
+            return (
+              <li key={`sheet-${s.name}`} id={`${listId}-${i}`} role="option" aria-selected={i === active}
+                  onMouseEnter={() => setActive(i)} onClick={() => go(i)}>
+                <strong>{s.name}</strong>
+                <div className="muted small">
+                  On a berthing schedule · no live position{s.terminal_name ? ` · ${s.terminal_name}` : ""}
+                  {s.berth_code ? ` · berth ${s.berth_code}` : ""} <LabelChip label={s.label} />
+                </div>
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>

@@ -5,11 +5,14 @@ import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import type { Meta } from "@/lib/types";
+import { Icon } from "./ui";
 
-const NAV = [
-  { href: "/", label: "Dashboard" },
-  { href: "/schedule", label: "Arrival schedule" },
-  { href: "/status", label: "Data status" },
+const NAV: { href: string; label: string; icon: "dash" | "calendar" | "berth" | "chart" | "pulse" }[] = [
+  { href: "/", label: "Dashboard", icon: "dash" },
+  { href: "/schedule", label: "Arrivals", icon: "calendar" },
+  { href: "/berths", label: "Berth monitor", icon: "berth" },
+  { href: "/analytics", label: "Analytics", icon: "chart" },
+  { href: "/status", label: "Data status", icon: "pulse" },
 ];
 
 export function Header() {
@@ -18,14 +21,14 @@ export function Header() {
     <header className="site-header">
       <div className="inner">
         <Link href="/" className="brand">
-          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <path d="M12 3v11M7 8h10M4 15c1.5 3.5 4.5 5 8 5s6.5-1.5 8-5l-3 .5H7L4 15Z" stroke="#7fd0dc" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-          Colombo Maritime Intelligence
+          <span className="mark"><Icon name="ship" size={20} /></span>
+          <span>Colombo Maritime<small>Port intelligence</small></span>
         </Link>
         <nav className="nav" aria-label="Main">
           {NAV.map((n) => (
-            <Link key={n.href} href={n.href} aria-current={path === n.href ? "page" : undefined}>{n.label}</Link>
+            <Link key={n.href} href={n.href} aria-current={(n.href === "/" ? path === "/" : path.startsWith(n.href)) ? "page" : undefined}>
+              <Icon name={n.icon} size={16} />{n.label}
+            </Link>
           ))}
         </nav>
       </div>

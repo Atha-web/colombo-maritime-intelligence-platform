@@ -33,7 +33,7 @@ def position_out(v: Vessel, now: datetime) -> PositionOut | None:
 
 def vessel_brief(v: Vessel) -> VesselBrief:
     return VesselBrief(imo=v.imo, mmsi=v.mmsi, name=v.name, category=v.category, category_label=category_label(v.category),
-                       destination=v.destination, colombo_bound=v.colombo_bound)
+                       destination=v.destination, colombo_bound=v.colombo_bound, lk_port=v.lk_port)
 
 
 def vessel_summary(v: Vessel, now: datetime, call_status: str | None = None) -> VesselSummary:
@@ -58,7 +58,13 @@ _CURRENT_STAGE = {"expected": "approach", "approaching": "arrival", "anchorage":
                   "departing": "exit"}
 
 
-def timeline(call: PortCall) -> list[TimelineStage]:
+def berth_overdue(call: PortCall, now: datetime) -> bool:
+    """The scheduled berthing has passed and the lifecycle could not support any new time."""
+    return (call.status in ("expected", "approaching", "anchorage") and call.berth_time_scheduled is not None
+            and call.berth_time_scheduled <= now and call.berth_time_predicted is None and call.berth_time_actual is None)
+
+
+def timeline(call: PortCall, overdue: bool = False) -> list[TimelineStage]:
     """Ordered stages with actual (inferred) and predicted (estimate) times kept visibly separate."""
     s = call.status
     ev = {e.event_type: e for e in call.events}
@@ -75,7 +81,8 @@ def timeline(call: PortCall) -> list[TimelineStage]:
                       note="Not used on this call" if skipped_anchor else "Stationary inside the approximate anchorage area"),
         TimelineStage(key="berth", title="Alongside (berthed)", actual=call.berth_time_actual,
                       predicted=_est(call.berth_time_predicted, call.berth_time_lower, call.berth_time_upper, basis=_basis(call, "Berthing")),
-                      note=("Terminal: " + call.terminal_name) if call.terminal_name
+                      note="Overdue, awaiting confirmation" if overdue
+                      else ("Terminal: " + call.terminal_name) if call.terminal_name
                       else "Stationary inside the approximate harbour area; not an official all-fast time"),
         TimelineStage(key="departure", title="Departs berth", actual=call.departure_actual,
                       predicted=_est(call.departure_predicted, call.departure_lower, call.departure_upper, basis=_basis(call, "Departure")),
@@ -116,6 +123,9 @@ def port_call_out(call: PortCall, now: datetime, *, detail: bool = False) -> Por
         eta_reported=call.eta_reported,
         eta_reported_label=(LABEL_OFFICIAL if official else LABEL_AIS) if call.eta_reported else None,
         eta=_est(call.eta_predicted, call.eta_lower, call.eta_upper, basis=_basis(call, "ETA")),
+        eta_ml=_est(call.ml_eta_predicted, call.ml_eta_lower, call.ml_eta_upper, label="EXPERIMENTAL ML ESTIMATE",
+                    basis="Machine-learning model trained on US ship movements, not on Colombo"),
+        eta_ml_note=call.ml_eta_note,
         arrival_actual=call.arrival_actual, anchorage_entry_actual=call.anchorage_entry_actual,
         berth=_est(call.berth_time_predicted, call.berth_time_lower, call.berth_time_upper, basis=_basis(call, "Berthing")),
         berth_actual=call.berth_time_actual, berth_scheduled=call.berth_time_scheduled,
@@ -124,7 +134,8 @@ def port_call_out(call: PortCall, now: datetime, *, detail: bool = False) -> Por
         departure_actual=call.departure_actual, port_exit_actual=call.port_exit_actual,
         terminal_name=call.terminal_name, berth_code=call.berth_code, source=call.source, official=official,
         confidence=call.confidence, prediction_method=call.prediction_method, updated_at=call.updated_at,
-        timeline=timeline(call) if detail else None,
+        berth_overdue=berth_overdue(call, now),
+        timeline=timeline(call, berth_overdue(call, now)) if detail else None,
         events=[EventOut(event_type=e.event_type, event_at=e.event_at, ingested_at=e.ingested_at, source=e.source,
                          inferred=e.inferred, confidence=e.confidence, detail=e.detail,
                          label=LABEL_INFERRED if e.inferred else LABEL_OFFICIAL) for e in call.events] if detail else None)

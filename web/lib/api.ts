@@ -1,5 +1,5 @@
 import type {
-  Accuracy, CallsResponse, ModelStatus, Geofences, MapResponse, Meta, SearchResponse, Source, Summary, TrackResponse, VesselDetail,
+  Accuracy, Analytics, BerthMonitor, CallsResponse, ScheduledResponse, Geofences, MapResponse, Meta, SearchResponse, Source, Summary, TrackResponse, VesselDetail,
 } from "./types";
 
 /**
@@ -57,8 +57,10 @@ export const api = {
     if (params.category) q.set("category", params.category);
     return get<CallsResponse>(`${P}/schedule?${q}`, s);
   },
-  model: (s?: AbortSignal) => get<ModelStatus>("/api/v1/model", s),
   geofences: (s?: AbortSignal) => get<Geofences>(`${P}/geofences`, s),
+  scheduled: (s?: AbortSignal) => get<ScheduledResponse>(`${P}/scheduled`, s),
+  berthMonitor: (s?: AbortSignal) => get<BerthMonitor>(`${P}/berth-monitor`, s),
+  analytics: (days = 7, s?: AbortSignal) => get<Analytics>(`${P}/analytics?days=${days}`, s),
   accuracy: (s?: AbortSignal) => get<Accuracy>(`${P}/accuracy`, s),
   sources: (s?: AbortSignal) => get<{ generated_at: string; sources: Source[] }>("/api/v1/sources", s),
   search: (q: string, s?: AbortSignal) => get<SearchResponse>(`/api/v1/search?q=${encodeURIComponent(q)}`, s),

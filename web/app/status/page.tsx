@@ -1,8 +1,18 @@
 "use client";
 
+import { PageHeader } from "@/components/ui";
 import { api } from "@/lib/api";
 import { fmtRelative, fmtTime } from "@/lib/format";
 import { usePolling } from "@/lib/usePolling";
+
+const REASON_TEXT: Record<string, string> = {
+  duplicate_or_old: "Duplicate or older than the stored position",
+  unusable_message: "Unusable message (no MMSI, position not available, or unused type)",
+  unparseable_json: "Unreadable message",
+  invalid_mmsi: "Invalid MMSI",
+  invalid_coordinates: "Invalid coordinates",
+  bad_timestamp: "Timestamp missing or in the future",
+};
 
 const STATUS_TEXT: Record<string, string> = {
   connected: "Connected", degraded: "Degraded", connecting: "Connecting", not_configured: "Not configured",
@@ -12,11 +22,10 @@ export default function StatusPage() {
   const sources = usePolling((s) => api.sources(s), 15000);
   const meta = usePolling((s) => api.meta(s), 60000);
   const acc = usePolling((s) => api.accuracy(s), 60000);
-  const model = usePolling((s) => api.model(s), 60000);
 
   return (
-    <div className="stack" style={{ gap: 16 }}>
-      <h1>Data status</h1>
+    <div className="stack" style={{ gap: 18 }}>
+      <PageHeader title="Data status" subtitle="Feed health, prediction accuracy, and how to read the labels on this site." />
 
       <section className="card" aria-labelledby="h-src">
         <h2 id="h-src">Data sources</h2>
@@ -38,31 +47,21 @@ export default function StatusPage() {
                   </td>
                   <td>{s.last_record_at ? <>{fmtTime(s.last_record_at)} <span className="sub">{fmtRelative(s.last_record_at)}</span></> : "—"}</td>
                   <td className="mono">{s.records_received.toLocaleString()}</td>
-                  <td className="mono">{s.records_rejected.toLocaleString()}</td>
+                  <td className="mono">
+                    {s.records_rejected.toLocaleString()}
+                    {Object.entries(s.reject_reasons ?? {}).sort((a, b) => b[1] - a[1]).map(([k, n]) => (
+                      <span className="sub" key={k} style={{ fontFamily: "inherit" }}>{n.toLocaleString()} × {REASON_TEXT[k] ?? k}</span>
+                    ))}
+                    {s.records_rejected > 0 && Object.keys(s.reject_reasons ?? {}).length === 0 && (
+                      <span className="sub" style={{ fontFamily: "inherit" }}>Reasons are recorded from now on</span>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
           {sources.data && sources.data.sources.length === 0 && <p className="empty">No data sources have reported yet.</p>}
         </div>
-      </section>
-
-      <section className="card" aria-labelledby="h-model">
-        <h2 id="h-model">Arrival prediction model</h2>
-        {!model.data ? <p className="empty">Loading…</p> : model.data.deployed ? (
-          <dl className="facts">
-            <dt>Model</dt><dd>{model.data.method}</dd>
-            <dt>Trained</dt><dd>{fmtTime(model.data.trained_at)} on {model.data.calls} completed calls ({model.data.samples?.toLocaleString()} samples)</dd>
-            <dt>Held-out error</dt>
-            <dd className="mono">{model.data.metrics?.mae_model_h} h vs {model.data.metrics?.mae_baseline_h} h for the distance/speed baseline ({Math.round((model.data.metrics?.improvement ?? 0) * 100)}% better)</dd>
-            <dt>Interval coverage</dt><dd className="mono">{Math.round((model.data.metrics?.interval_coverage ?? 0) * 100)}% (target about 80%)</dd>
-          </dl>
-        ) : (
-          <>
-            <p><strong>Distance/speed baseline in use.</strong> {model.data.completed_calls} of {model.data.required_calls} completed calls recorded.</p>
-            <p className="muted small">{model.data.reason}</p>
-          </>
-        )}
       </section>
 
       <section className="card" aria-labelledby="h-acc">

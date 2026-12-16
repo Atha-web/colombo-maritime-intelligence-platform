@@ -30,6 +30,8 @@ class Vessel(Base):
     reported_eta: Mapped[datetime | None] = mapped_column(UTCDateTime)
     colombo_bound: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     colombo_bound_basis: Mapped[str | None] = mapped_column(String(120))
+    # Sri Lankan port named in the AIS destination (Colombo, Galle, ...). Wider than colombo_bound; used for map visibility.
+    lk_port: Mapped[str | None] = mapped_column(String(24), index=True)
 
     # Latest accepted position (denormalised for fast map queries).
     lat: Mapped[float | None] = mapped_column(Float)
@@ -85,6 +87,12 @@ class PortCall(Base):
     eta_lower: Mapped[datetime | None] = mapped_column(UTCDateTime)
     eta_upper: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
+    # Experimental ML arrival estimate, kept apart from the formula's; the note says why it is empty.
+    ml_eta_predicted: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    ml_eta_lower: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    ml_eta_upper: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    ml_eta_note: Mapped[str | None] = mapped_column(Text)
+
     arrival_actual: Mapped[datetime | None] = mapped_column(UTCDateTime)  # entered approach zone (inferred)
     anchorage_entry_actual: Mapped[datetime | None] = mapped_column(UTCDateTime)
     berth_time_scheduled: Mapped[datetime | None] = mapped_column(UTCDateTime)  # official/schedule berthing time, never overwritten
@@ -104,7 +112,9 @@ class PortCall(Base):
     source: Mapped[str | None] = mapped_column(String(60))  # who opened the call
     source_reference: Mapped[str | None] = mapped_column(String(160))
     official: Mapped[bool] = mapped_column(Boolean, default=False)  # True when from an authorised schedule
-    prediction_method: Mapped[str | None] = mapped_column(String(80))
+    sheet_at_berth_at: Mapped[datetime | None] = mapped_column(UTCDateTime)  # when a sheet last listed it AT BERTH
+    off_sheet: Mapped[bool | None] = mapped_column(Boolean)  # True once its schedule sheet stops listing it
+    prediction_method: Mapped[str | None] = mapped_column(Text)
     confidence: Mapped[str | None] = mapped_column(String(12))  # low | medium | high
     opened_at: Mapped[datetime] = mapped_column(UTCDateTime)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime)
@@ -162,4 +172,30 @@ class DataSource(Base):
     last_record_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     records_received: Mapped[int] = mapped_column(Integer, default=0)
     records_rejected: Mapped[int] = mapped_column(Integer, default=0)
+    reject_reasons: Mapped[str | None] = mapped_column(Text)  # JSON {reason: count}, cumulative
+    quota_period: Mapped[str | None] = mapped_column(String(7))  # 'YYYY-MM' the quota_used counter belongs to
+    quota_used: Mapped[int | None] = mapped_column(Integer)      # API calls spent this period (metered providers)
+    last_poll_at: Mapped[datetime | None] = mapped_column(UTCDateTime)  # last metered call, successful or not
     updated_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class ScheduledCall(Base):
+    """A ship on the SLPA berthing programme that AIS has not reported yet.
+
+    Shown as "awaiting AIS" so scheduled traffic is visible even where AIS coverage is missing. As soon as a vessel with
+    the same name is seen on AIS it is promoted to a normal PortCall (see app/services/slpa.py: promote_scheduled).
+    """
+
+    __tablename__ = "scheduled_calls"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    vessel_name: Mapped[str] = mapped_column(String(120))
+    name_norm: Mapped[str] = mapped_column(String(120), unique=True, index=True)
+    eta: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    etb: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    berth_code: Mapped[str | None] = mapped_column(String(60))
+    service: Mapped[str | None] = mapped_column(String(80))
+    source: Mapped[str] = mapped_column(String(60))
+    source_reference: Mapped[str | None] = mapped_column(String(160))
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime)
+

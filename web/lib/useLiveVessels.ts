@@ -56,7 +56,7 @@ export function useLiveVessels() {
 
     void poll();
     connect();
-    const timer = setInterval(poll, 15000);
+    const timer = setInterval(poll, 30000);
     return () => {
       disposed = true;
       ctrl.abort();

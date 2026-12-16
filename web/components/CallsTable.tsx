@@ -1,8 +1,8 @@
 import Link from "next/link";
-import { fmtNum, fmtRelative, fmtTime } from "@/lib/format";
+import { fmtNum, fmtRange, fmtRelative, fmtTime } from "@/lib/format";
 import type { PortCall } from "@/lib/types";
 import { LabelChip, StatusBadge } from "./Chips";
-import { ActualCell, EstimateCell } from "./EstimateCell";
+import { ActualCell, BerthCell, EstimateCell } from "./EstimateCell";
 
 export type TableKind = "arrivals" | "anchorage" | "berths" | "departures" | "schedule";
 
@@ -24,9 +24,26 @@ const reportedEta: Col = {
     ? <><span className="mono">{fmtTime(c.eta_reported)}</span> {c.eta_reported_label && <LabelChip label={c.eta_reported_label} />}</>
     : <span className="muted">—</span>,
 };
-const predictedEta: Col = { header: "Predicted arrival", cell: (c) => c.arrival_actual && !c.eta ? <ActualCell at={c.arrival_actual} /> : <EstimateCell est={c.eta} confidence={c.confidence} /> };
+const predictedEta: Col = {
+  header: "Predicted arrival",
+  cell: (c) => c.arrival_actual && !c.eta ? <ActualCell at={c.arrival_actual} /> : (
+    <>
+      <EstimateCell est={c.eta} confidence={c.confidence} />
+      {c.eta?.basis?.includes("crew-eta") && <span className="sub">Based on crew-reported ETA (ship stopped when last heard)</span>}
+    </>
+  ),
+};
+const mlEta: Col = {
+  header: "ML arrival (experimental)",
+  cell: (c) => c.eta_ml?.at ? (
+    <span title={`${c.eta_ml.label}: ${c.eta_ml.basis}`}>
+      <span className="mono">{fmtTime(c.eta_ml.at)}</span> <span className="chip estimate">ML</span>
+      <span className="sub">{fmtRelative(c.eta_ml.at)}{c.eta_ml.lower && c.eta_ml.upper ? ` · range ${fmtRange(c.eta_ml.lower, c.eta_ml.upper, c.eta_ml.at)}` : ""}</span>
+    </span>
+  ) : <><span className="muted">—</span>{c.eta_ml_note && <span className="sub">{c.eta_ml_note}</span>}</>,
+};
 const distance: Col = { header: "Distance", cell: (c) => <span className="mono">{c.distance_nm != null ? `${fmtNum(c.distance_nm, 0)} nm` : "—"}</span> };
-const berthEst: Col = { header: "Predicted berthing", cell: (c) => c.berth_actual ? <ActualCell at={c.berth_actual} /> : <EstimateCell est={c.berth} /> };
+const berthEst: Col = { header: "Predicted berthing", cell: (c) => c.berth_actual ? <ActualCell at={c.berth_actual} /> : <BerthCell call={c} /> };
 const berthSched: Col = {
   header: "Scheduled vs actual berthing",
   cell: (c) => {
@@ -39,7 +56,7 @@ const berthSched: Col = {
       <>
         <span className="mono">{fmtTime(c.berth_scheduled)}</span> <LabelChip label="OFFICIAL PORT DATA" />
         <span className="sub">
-          {c.berth_actual ? `Berthed ${fmtTime(c.berth_actual)}` : c.berth?.at ? `Predicted ${fmtTime(c.berth.at)}` : "Awaiting berthing"}
+          {c.berth_actual ? `Berthed ${fmtTime(c.berth_actual)}` : c.berth?.at ? `Predicted ${fmtTime(c.berth.at)}` : c.berth_overdue ? "Overdue, awaiting confirmation" : "Awaiting berthing"}
           {verdict ? ` · ${verdict}${c.berth_delay_basis === "predicted" ? " (projected)" : ""}` : ""}
         </span>
       </>
@@ -55,11 +72,11 @@ const terminal: Col = {
 };
 
 const COLUMNS: Record<TableKind, Col[]> = {
-  arrivals: [vesselCol, statusCol, distance, reportedEta, predictedEta, berthEst],
+  arrivals: [vesselCol, statusCol, distance, reportedEta, predictedEta, mlEta, berthEst],
   anchorage: [vesselCol, { header: "At anchorage since", cell: (c) => <ActualCell at={c.anchorage_entry_actual} /> }, berthEst, depEst],
   berths: [vesselCol, { header: "Alongside since", cell: (c) => <ActualCell at={c.berth_actual} /> }, berthSched, terminal, depEst],
   departures: [vesselCol, statusCol, depEst, { header: "Left berth", cell: (c) => <ActualCell at={c.departure_actual} /> }],
-  schedule: [vesselCol, statusCol, reportedEta, predictedEta, berthSched, berthEst, depEst, terminal],
+  schedule: [vesselCol, statusCol, reportedEta, predictedEta, mlEta, berthSched, berthEst, depEst, terminal],
 };
 
 const EMPTY: Record<TableKind, string> = {
@@ -80,6 +97,7 @@ export function CallsTable({
       <table>
         <caption>
           Predicted times are PLATFORM ESTIMATES (EST); actual times are INFERRED FROM AIS. Times are Sri Lanka Standard Time.
+          {(kind === "arrivals" || kind === "schedule") && " The ML column is an experiment trained on US waters, not Colombo; it is not used for berthing or departure."}
         </caption>
         <thead>
           <tr>{cols.map((c) => <th key={c.header} scope="col">{c.header}</th>)}</tr>

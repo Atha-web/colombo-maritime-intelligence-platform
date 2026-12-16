@@ -167,6 +167,8 @@ def test_search_rate_limit(db, fleet, monkeypatch):
 def test_websocket_streams_map_snapshot(client, fleet):
     from app.routers import port
     port.map_cache._value = None
+    from app.routers import system
+    system.ws_cache._value = None
     with client.websocket_connect("/ws/v1/vessels") as ws:
         msg = ws.receive_json()
     assert msg["type"] == "vessel_positions" and msg["count"] == 2
@@ -182,3 +184,72 @@ def test_unhandled_errors_do_not_leak_internals_in_production(db, monkeypatch):
 
     r = TestClient(app, raise_server_exceptions=False).get("/boom")
     assert r.status_code == 500 and "hunter2" not in r.text
+
+
+def test_berth_monitor_and_analytics_shapes(client):
+    from app.services.slpa import TERMINALS
+
+    for path in ("/api/v1/port/colombo/berth-monitor", "/api/v1/port/colombo/analytics"):
+        body = client.get(path).json()
+        assert {"as_of", "data_age_seconds", "sources"} <= body.keys()
+    bm = client.get("/api/v1/port/colombo/berth-monitor").json()
+    assert [t["name"] for t in bm["terminals"]] == list(TERMINALS.values()) and bm["upcoming"] == []
+    assert all(t["count"] == 0 for t in bm["terminals"])
+    an = client.get("/api/v1/port/colombo/analytics?days=3").json()
+    assert len(an["daily"]) == 3 and "accuracy" in an and "limitations" in an
+
+
+def test_search_finds_unclassified_ships_and_explains_empty_results(client, db, ingestor):
+    from .conftest import T0, move
+    ingestor.apply_static(db, [__import__("app.services.ingest", fromlist=["StaticUpdate"]).StaticUpdate(mmsi="636000011", source="t", name="MYSTERY ONE")], now=T0)
+    db.commit()
+    move(db, ingestor, "636000011", 6.9, 79.8, T0)   # no ship_type yet: not classified, but visible on the map
+    hit = client.get("/api/v1/search?q=mystery").json()
+    assert hit["count"] == 1 and hit["results"][0]["mmsi"] == "636000011"
+    miss = client.get("/api/v1/search?q=zzzz").json()
+    assert miss["count"] == 0 and "seen 1 vessel" in miss["note"] and "IMO or MMSI" in miss["note"]
+
+
+def test_map_keeps_colombo_bound_ships_through_a_coverage_gap(client, db, ingestor):
+    from datetime import timedelta
+
+    from app.deps import GAP_MAX_AGE
+    from app.services.ingest import StaticUpdate, utcnow
+
+    from .conftest import move
+    now = utcnow()
+    for mmsi, dest in (("636000051", "COLOMBO"), ("636000052", "SINGAPORE")):
+        ingestor.apply_static(db, [StaticUpdate(mmsi=mmsi, source="t", name="V" + mmsi, ship_type=70, destination=dest)], now=now)
+    db.commit()
+    seen = now - timedelta(days=3)
+    for mmsi in ("636000051", "636000052"):
+        move(db, ingestor, mmsi, -20.0, 60.0, seen)
+    from app.routers import port
+    port.map_cache._value = None                                   # bypass the 5 s snapshot cache
+    mmsis = {v["mmsi"] for v in client.get("/api/v1/port/colombo/map").json()["vessels"]}
+    assert "636000051" in mmsis and "636000052" not in mmsis      # bound ship kept; other ship aged out
+    assert GAP_MAX_AGE.days == 10
+
+
+def test_scheduled_endpoint(client, db):
+    from app.services.slpa import apply_programme, parse_programme
+
+    from .test_slpa import CSV
+    from .conftest import T0
+    apply_programme(db, parse_programme(CSV), now=T0)
+    db.commit()
+    body = client.get("/api/v1/port/colombo/scheduled").json()
+    assert body["count"] == 2 and body["ships"][0]["status"] == "awaiting_ais" and {"as_of", "sources"} <= body.keys()
+
+
+def test_berth_monitor_lists_awaiting_ais_ships_in_the_next_48h(client, db):
+    from datetime import timedelta
+
+    from app.models import ScheduledCall
+    from app.services.ingest import utcnow
+    now = utcnow()
+    for name, etb in (("SOON", now + timedelta(hours=5)), ("LATER", now + timedelta(hours=90)), ("LONG GONE", now - timedelta(days=2))):
+        db.add(ScheduledCall(vessel_name=name, name_norm=name, etb=etb, source="SLPA Berthing Programme", updated_at=now))
+    db.commit()
+    body = client.get("/api/v1/port/colombo/berth-monitor").json()
+    assert [s["name"] for s in body["awaiting_ais"]] == ["SOON"]

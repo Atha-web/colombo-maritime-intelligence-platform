@@ -15,14 +15,15 @@ import json
 import logging
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, delete, or_, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from app import eta as eta_model
 from app.config import get_settings
-from app.geo import HARBOUR_POLYGON, point_in_polygon, zone_of
+from app.ml import arrival as ml_arrival
+from app.geo import HARBOUR_POLYGON, point_in_polygon, route_distance_nm, zone_of
 from app.models import PortCall, PortEvent, Position, Prediction, Vessel
-from app.services.eta_service import eta_for_vessel
+from app.services.eta_service import eta_for_vessel, recent_speeds
 from app.services.durations import Duration, expected_stay, PILOTAGE_HOURS, expected_wait, observed_schedule_delay
 from app.services.ingest import utcnow
 
@@ -33,9 +34,12 @@ TERMINAL = ("departed", "cancelled")
 ANCHOR_SOG_KN = 1.5      # anchored vessels swing/drift
 BERTH_SOG_KN = 0.8
 REOPEN_GUARD = timedelta(hours=72)
+SCHEDULE_GRACE = timedelta(hours=72)  # a sheet entry stays current this long after its time
 LOST_CONTACT = timedelta(hours=72)
+GAP_LOST_CONTACT = timedelta(days=10)  # ships last seen >300 nm out are assumed to be crossing a coverage gap
 DEPARTING_LOST = timedelta(hours=6)
 SNAPSHOT_DELTA = timedelta(minutes=15)
+PRUNE_CHUNK = 5000
 
 
 # ---------------------------------------------------------------- helpers
@@ -74,9 +78,26 @@ def _movement_start(db: Session, v: Vessel) -> datetime:
     return v.position_at
 
 
+def release_schedule_binding(v: Vessel) -> None:
+    """Visit over or cancelled: drop a schedule-derived Colombo mark. A new sheet row or AIS destination re-marks it."""
+    if (v.colombo_bound_basis or "").startswith("Port schedule"):
+        v.colombo_bound, v.colombo_bound_basis = False, None
+
+
+def cancel_call(call: PortCall, now: datetime, detail: str) -> None:
+    _close(call, "cancelled", now)
+    _add_event(call, "cancelled", now, now, detail=detail)
+    release_schedule_binding(call.vessel)
+
+
+def _clear_ml(call: PortCall) -> None:
+    call.ml_eta_predicted = call.ml_eta_lower = call.ml_eta_upper = call.ml_eta_note = None
+
+
 def _close(call: PortCall, status: str, now: datetime) -> None:
     call.status, call.closed_at, call.stationary_since = status, now, None
     call.eta_predicted = call.eta_lower = call.eta_upper = None
+    _clear_ml(call)
     if status == "cancelled":
         for f in ("berth_time", "departure"):
             for suffix in ("predicted", "lower", "upper"):
@@ -92,9 +113,13 @@ def _advance(db: Session, v: Vessel, call: PortCall, now: datetime, dwell: timed
 
     # Contact loss.
     age = now - obs
-    if status in ("expected", "approaching") and age > LOST_CONTACT:
+    limit = GAP_LOST_CONTACT if route_distance_nm(v.lat, v.lon) >= 300 else LOST_CONTACT
+    due = call.berth_time_scheduled or call.eta_reported
+    on_schedule = call.official and not call.off_sheet and any(
+        t is not None and t > now - SCHEDULE_GRACE for t in (due, call.sheet_at_berth_at))
+    if status in ("expected", "approaching") and age > limit and not on_schedule:  # no AIS is normal near Colombo
         _close(call, "cancelled", now)
-        _add_event(call, "lost_contact", now, now, detail="No position received for 72 hours")
+        _add_event(call, "lost_contact", now, now, detail="No position received for an extended period")
         return
     if status == "departing" and age > DEPARTING_LOST:
         _close(call, "departed", now)
@@ -183,6 +208,11 @@ def _predict(db: Session, v: Vessel, call: PortCall, now: datetime, dur_cache: d
         call.departure_predicted = call.departure_lower = call.departure_upper = None
     if call.status in TERMINAL or call.status == "departing":
         return
+    if call.status in ("expected", "approaching") and call.arrival_actual is None:
+        ml = ml_arrival.predict(v, recent_speeds(db, v, now), now)  # experimental: never feeds berthing or departure
+        call.ml_eta_predicted, call.ml_eta_lower, call.ml_eta_upper, call.ml_eta_note = ml.eta, ml.lower, ml.upper, ml.note
+    else:
+        _clear_ml(call)
     wait = expected_wait(db, v.category, dur_cache)
     stay = expected_stay(db, v.category, dur_cache)
     methods: list[str] = []
@@ -204,18 +234,33 @@ def _predict(db: Session, v: Vessel, call: PortCall, now: datetime, dur_cache: d
     berth_method, berth_note = "arrival-plus-wait-v1", f"arrival + wait ({wait.basis})"
     if call.status in ("expected", "approaching", "anchorage"):
         if call.berth_time_scheduled is not None:
-            # SLPA scheduled berthing, corrected by how late/early Colombo calls actually ran, and never earlier
+            # Port-schedule berthing, corrected by how late/early Colombo calls actually ran, and never earlier
             # than physically possible (predicted arrival + pilotage) or than "soon".
             delay = observed_schedule_delay(db, v.category, dur_cache)
             base = call.berth_time_scheduled + timedelta(hours=delay[0] if delay else 0.0)
-            if eta_est.available:
+            if eta_est.available and not eta_est.stale:  # an old position must not override the port's schedule
                 base = max(base, eta_est.eta + timedelta(hours=PILOTAGE_HOURS))
-            base = max(base, now + timedelta(minutes=45))
-            half = timedelta(hours=max(1.0, 0.25 * (base - now).total_seconds() / 3600))
-            est, lo, hi = base, max(base - half, now + timedelta(minutes=20)), base + half
+            earliest = None
+            if call.arrival_actual is None and v.position_at is not None:
+                earliest = eta_model.earliest_arrival(v.lat, v.lon, v.position_at) + timedelta(hours=PILOTAGE_HOURS)
+            heard = v.position_at is not None and now - v.position_at <= timedelta(minutes=get_settings().stale_after_minutes)
+            # Overdue: every time we can support has passed and nothing recent says where the ship is. "now + 45 min"
+            # would then slide forward forever, so no time is given.
+            if not heard and max(base, earliest or base, call.berth_time_scheduled) <= now:
+                est = lo = hi = None
+            else:
+                floor = max(now + timedelta(minutes=45), earliest or now)
+                base = max(base, floor)
+                half = timedelta(hours=max(1.0, 0.25 * (base - now).total_seconds() / 3600))
+                est, lo, hi = base, max(base - half, now + timedelta(minutes=20), floor - timedelta(minutes=25)), base + half
+            # An old estimate that contradicts the berthing, or outlives an overdue one, is hidden.
+            if eta_est.available and eta_est.stale and (est is None or eta_est.eta > est):
+                call.eta_predicted = call.eta_lower = call.eta_upper = None
+                methods = [m for m in methods if not m.startswith("ETA")]
+                eta_est = eta_model.EtaResult(available=False)
             berth_method = "slpa-etb-v1"
-            berth_note = (f"SLPA scheduled berthing + median observed delay {delay[0]:+.1f} h over {delay[1]} calls" if delay
-                          else "SLPA scheduled berthing (no delay history yet)")
+            berth_note = (f"Port-schedule berthing + median observed delay {delay[0]:+.1f} h over {delay[1]} calls" if delay
+                          else "Port-schedule berthing (no delay history yet)")
         elif call.anchorage_entry_actual or call.arrival_actual:
             base = call.arrival_actual or call.anchorage_entry_actual
             est, lo, hi = _band(base, wait)
@@ -234,6 +279,7 @@ def _predict(db: Session, v: Vessel, call: PortCall, now: datetime, dur_cache: d
             _snapshot(db, call, "berth", est, lo, hi, berth_method, {"wait_h": round(wait.hours, 1), "basis": berth_note}, now)
         else:
             call.berth_time_predicted = call.berth_time_lower = call.berth_time_upper = None
+            call.departure_predicted = call.departure_lower = call.departure_upper = None  # it depended on the berthing
 
     # --- departure time
     base_time = call.berth_time_actual or call.berth_time_predicted
@@ -256,6 +302,8 @@ def _predict(db: Session, v: Vessel, call: PortCall, now: datetime, dur_cache: d
             call.confidence = eta_est.confidence
         else:
             call.confidence = "medium" if (wait.observed and stay.observed) else "low"
+    else:
+        call.prediction_method = call.confidence = None
 
 
 # ---------------------------------------------------------------- entry points
@@ -292,6 +340,8 @@ def run_cycle(db: Session, now: datetime | None = None) -> dict[str, int]:
             db.flush()
             opened += 1
         _advance(db, v, call, now, dwell)
+        if call.status in TERMINAL:
+            release_schedule_binding(v)
         if is_new and zone != "outside":
             # We only started watching after the vessel was already here, so event times are lower bounds.
             for e in call.events:
@@ -308,6 +358,17 @@ def run_cycle(db: Session, now: datetime | None = None) -> dict[str, int]:
 def prune(db: Session, now: datetime | None = None) -> int:
     """Retention: drop old position history (PRD NFR-015/legal retention)."""
     now = now or utcnow()
-    cutoff = now - timedelta(days=get_settings().position_retention_days)
-    res = db.execute(delete(Position).where(Position.observed_at < cutoff))
-    return res.rowcount or 0
+    days = get_settings().position_retention_days
+    cutoff = now - timedelta(days=days)
+    total = 0
+    while True:  # chunked so the SQLite write lock is never held long enough to stall the AIS writer
+        ids = db.scalars(select(Position.id).where(Position.observed_at < cutoff).limit(PRUNE_CHUNK)).all()
+        if not ids:
+            break
+        db.execute(delete(Position).where(Position.id.in_(ids)))
+        db.commit()
+        total += len(ids)
+    # Ships nobody has heard from for the retention period and that never had a port call or schedule entry.
+    gone = db.execute(delete(Vessel).where(func.coalesce(Vessel.position_at, Vessel.updated_at) < cutoff,
+                                           Vessel.id.not_in(select(PortCall.vessel_id)))).rowcount or 0
+    return total + gone

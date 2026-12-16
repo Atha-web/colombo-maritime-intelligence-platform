@@ -23,6 +23,9 @@ Thumbs.db
 # Claude Code local settings
 .claude/settings.local.json
 
+# Berthing sheets copied to a server
+/sheets/
+
 # Project build/runtime artefacts
 .venv/
 data/
